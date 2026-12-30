@@ -46,6 +46,14 @@
   ],
   "license": "MIT",
   "author": "Shiftnote contributors; derived from dsh-sidebar-scratchpad by Amy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Haiation/dsh-shiftnote.git"
+  },
+  "homepage": "https://github.com/Haiation/dsh-shiftnote#readme",
+  "bugs": {
+    "url": "https://github.com/Haiation/dsh-shiftnote/issues"
+  },
   "upstream": {
     "name": "dsh-sidebar-scratchpad",
     "author": "Amy",

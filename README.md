@@ -2,7 +2,7 @@
 
 给 DeepSeek Harness（DSH）右侧栏加一层**本地优先、可核验的会话交接**。它不只“把便签带过去”，而是把三类东西分开保管：**人工手记、未完成待办、运行痕迹**；生成交班单时注明时点和证据边界，不把“上次说做完了”或“勾选了待办”包装成“现在已经验证”。
 
-> 状态：`0.3.0` 公开发布候选版；本地自动化测试通过，尚未推送到公开 GitHub 仓库、npm 或插件市场。源码派生自 Amy 的 MIT 开源插件 [dsh-sidebar-scratchpad](https://github.com/AAAlpha2128/dsh-sidebar-scratchpad)（commit `a12c463310fa81035fd39d248a655ad2da22fe2f`），不是从零重写；归属与改动见 [NOTICE](NOTICE) 和 [CHANGELOG](CHANGELOG.md)。
+> 状态：`0.3.0` 公开发布版，源码已托管于 [Haiation/dsh-shiftnote](https://github.com/Haiation/dsh-shiftnote)，本地自动化测试通过；尚未发布到 npm 或插件市场。源码派生自 Amy 的 MIT 开源插件 [dsh-sidebar-scratchpad](https://github.com/AAAlpha2128/dsh-sidebar-scratchpad)（commit `a12c463310fa81035fd39d248a655ad2da22fe2f`），不是从零重写；归属与改动见 [NOTICE](NOTICE) 和 [CHANGELOG](CHANGELOG.md)。
 
 ![交班笺在本机隔离 DSH 中运行：右侧栏保留手记与待办，聊天输入框仅填入待发送的交班草稿](docs/runtime-inserted-draft.png)
 
@@ -67,7 +67,7 @@
 
 ## 安装、使用与回滚
 
-这是可公开审查的 MIT 派生项目，`package.json` 已移除 `private` 标记并配置发布前测试；目前尚未推送到公开仓库、npm 或插件市场。仓库本身不包含一键修改日常 profile 的脚本。
+这是可公开审查的 MIT 派生项目，`package.json` 已移除 `private` 标记并配置发布前测试；源码已公开托管在 GitHub，npm 包与插件市场条目尚未发布。仓库本身不包含一键修改日常 profile 的脚本。
 
 - **已验证路径**：在 Windows 上随宿主附带的 DSH `0.3.0-rc.4` 中，用独立 `DSH_HOME`、独立测试 profile 和本地链接加载；右侧栏路由、真实手记/待办落盘、交班预览、复制保存和插入草稿均已实测。这是隔离实跑证据，不是对所有使用环境的兼容承诺。
 - **完整操作清单见 [使用、安装与回滚说明](docs/USAGE_AND_ROLLBACK.md)**：包括安装前备份、通过受支持的 DSH 插件管理通道安装、重载后冒烟验收、停用/移除、恢复配置、按需清理插件状态和浏览器 `dsh-shiftnote.v1.*`，以及中断测试后只清理明确命名临时项的方法。
