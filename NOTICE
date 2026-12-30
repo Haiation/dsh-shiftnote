@@ -18,14 +18,21 @@ and explicit handoff workflow. It adds or changes:
 - same-origin multi-window updates that preserve unsynced local drafts;
 - versioned host-mirror acknowledgements and a plain-text note skeleton;
 - one host-owned handoff slot with optimistic revisions and idempotent retry;
+- automatic continuation through the public `agent/pre-step` hook: the latest
+  unexpired handoff is labelled with its source and write time, scoped to the
+  same workspace, deduplicated by host-visible state and restored after a
+  visible compaction checkpoint;
 - DSH_HOME-aware storage, synchronous host tool registration and read-only tools;
 - a renamed UI and metadata, explicit privacy boundaries, and additional tests.
 
 The upstream auto-paste watcher for page errors is intentionally not included.
-Shiftnote never automatically sends chat messages, summarizes with a model,
-uploads notes to a cloud service, or reads browser storage from the host tool.
-It has no runtime npm dependencies. The plugin is local plaintext software,
-not an encrypted vault or an audit system.
+Shiftnote never automatically sends user-authored chat drafts, summarizes with
+a model, uploads notes to a cloud service, or reads browser storage from the
+host tool. Automatic continuation does not send a message to the conversation
+composer: it prepends a provenance-labelled historical user message to an
+eligible model step through the host's public hook. It has no runtime npm
+dependencies. The plugin is local plaintext software, not an encrypted vault
+or an audit system.
 
 The MIT license applies to this modified version. It is provided as-is without
 warranty. See README.md for the tested scope and known limitations.

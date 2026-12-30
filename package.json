@@ -1,7 +1,7 @@
 {
   "name": "dsh-shiftnote",
-  "version": "0.3.0",
-  "description": "交班笺：DSH 右侧栏的轻量工作现场与显式交班层；分离人工手记、未完成待办和运行痕迹，防止把某时点的交接误当成当前环境的验证。",
+  "version": "0.4.0",
+  "description": "交班笺：DSH 右侧栏的本地交接层；把最近一份未过期的人工交班自动续接到同工作区的新会话、压缩恢复与续跑中，并标明来源、时点与非实时验证边界。",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "check": "node --check index.js && node --check lib/client.js && node scripts/verify-package.mjs && npm test",
-    "test": "node scripts/verify-package.mjs && node scripts/test-handoff.cjs && node scripts/test-client.cjs && node scripts/test-host.mjs",
+    "test": "node scripts/verify-package.mjs && node scripts/test-handoff.cjs && node scripts/test-client.cjs && node scripts/test-host.mjs && node scripts/test-autoresume.mjs",
     "prepublishOnly": "npm test"
   },
   "files": [
@@ -63,7 +63,7 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.3.0-rc.3 <0.5.0-0"
+    "dsh": ">=0.3.0-rc.4 <0.5.0-0"
   },
   "dsh": {
     "bundle": {

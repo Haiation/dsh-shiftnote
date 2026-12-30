@@ -49,6 +49,10 @@ try {
     },
   })
   const tools = []
+  const hooks = []
+  const liveSessions = new Map([
+    ['session-A', { header: { cwd: 'C:\\Work\\ProjectA' } }],
+  ])
   const toolHost = effectHost({
     tools: {
       register(tool) {
@@ -63,6 +67,12 @@ try {
       injectCalls.push(deps)
       if (deps.includes('webServer')) fn(webHost)
       if (deps.includes('tools')) fn(toolHost)
+    },
+    get(service) {
+      return service === 'sessions' ? { get: (id) => liveSessions.get(id) } : undefined
+    },
+    on(event, handler, options) {
+      hooks.push({ event, handler, options })
     },
   })
   assert.deepEqual(injectCalls, [['webServer'], ['tools']])
@@ -87,6 +97,10 @@ try {
   assert.deepEqual(tools[0].output.schema.properties.counts.required, ['total', 'done', 'pending'])
   assert.equal(typeof tools[0].output.render, 'function')
   assert.equal(typeof tools[0].execute, 'function')
+  assert.equal(hooks.length, 1)
+  assert.equal(hooks[0].event, 'agent/pre-step')
+  assert.equal(typeof hooks[0].handler, 'function')
+  assert.equal(hooks[0].options.prepend, true)
   ok('apply registers state and handoff routes plus the plain JSON-Schema read_shiftnote definition without an SDK copy')
 
   server = createServer((req, res) => {
@@ -237,7 +251,7 @@ try {
     const published = await handoffPost({ action: 'publish', expectedRevision: 0, snapshot: s1 })
     assert.equal(published.status, 200)
     assert.deepEqual(published.body, { ok: true, revision: 1, snapshot: s1 })
-    assert.deepEqual(JSON.parse(readFileSync(handoffFile, 'utf8')), { schema: 1, revision: 1, snapshot: s1 })
+    assert.deepEqual(JSON.parse(readFileSync(handoffFile, 'utf8')), { schema: 2, revision: 1, snapshot: s1, sourceWorkspace: 'c:\\work\\projecta' })
     assert.equal(readFileSync(noteFile, 'utf8'), noteBefore)
     const handoffBefore = readFileSync(handoffFile, 'utf8')
     assert.equal((await post({ sessionId: 'session-A', text: '只改手记，不动交接单', todos: [] })).status, 200)
@@ -286,7 +300,7 @@ try {
     const cleared = await handoffPost({ action: 'clear', expectedRevision: 2, snapshotId: second.id })
     assert.equal(cleared.status, 200)
     assert.deepEqual(cleared.body, { ok: true, revision: 3, snapshot: null })
-    assert.deepEqual(JSON.parse(readFileSync(handoffFile, 'utf8')), { schema: 1, revision: 3, snapshot: null })
+    assert.deepEqual(JSON.parse(readFileSync(handoffFile, 'utf8')), { schema: 2, revision: 3, snapshot: null, sourceWorkspace: null })
     const retry = await handoffPost({ action: 'clear', expectedRevision: 2, snapshotId: second.id })
     assert.equal(retry.status, 200)
     assert.equal(retry.body.revision, 3)

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Shiftnote",
-    "description": "A quiet right-sidebar work surface: per-session notes, to-dos and run observation. Saved handoffs expire after 24 hours or when their source changes, and always require explicit copy or insert. No auto-send or automatic page-error pasting.",
+    "description": "A local handoff layer in the right sidebar: you write, review and explicitly save notes and to-dos. The latest unexpired handoff can resume same-workspace work automatically with its source and write time, never as fresh verification and never as an auto-sent chat draft.",
     "detail": "docs/DETAIL.md"
   }
 }
