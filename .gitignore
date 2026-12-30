@@ -3,10 +3,13 @@ node_modules/
 dist/
 *.tgz
 
-# local scratch
+# local scratch and isolated runtime fixtures (may contain local notes or tokens)
 .tmp/
 .tmp-*/
+.runtime-*/
+.test-host-*/
 *.log
+.live-*
 
 # editors / OS
 .DS_Store

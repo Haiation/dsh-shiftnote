@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
-  <title>Scratchpad</title>
-  <!-- A warm note with a folded corner and a blue pencil: same fixed palette
-       and 36px canvas as the guide artwork drawn inside lib/client.js. -->
+  <title>交班笺 · Shiftnote</title>
+  <!-- Derived from Amy's scratchpad icon under the MIT license. -->
   <path d="M12.2 6.6H19.6L24.6 11.6V26A3.4 3.4 0 0 1 21.2 29.4H12.2A3.4 3.4 0 0 1 8.8 26V10A3.4 3.4 0 0 1 12.2 6.6Z" fill="#FFCD78"/>
   <path d="M19.6 6.6L24.6 11.6H21.4A1.8 1.8 0 0 1 19.6 9.8V6.6Z" fill="#F3AE45"/>
   <path d="M13 16.2H20M13 20.6H20M13 25H16.6" stroke="#FFF6E4" stroke-width="1.9" stroke-linecap="round"/>

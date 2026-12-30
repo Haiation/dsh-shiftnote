@@ -1,12 +1,7 @@
-# dsh-sidebar-scratchpad — DSH bundle patch
+# dsh-shiftnote — DSH bundle patch
 #
-# 把插件的 Host 半侧挂进 profile 的配置树；Web 半侧由 package.json 的
-# dsh.client 声明，Host 按它自动组装客户端 bundle，这里不用写。
-#
-# 安装（不手改 profile patch）：
-#   dsh plugin --profile web add dsh-sidebar-scratchpad
-# 本地开发安装：
-#   dsh plugin --profile web add link:/absolute/path/to/dsh-sidebar-scratchpad
+# 安装由 DSH 的插件管理通道写入 profile，不手改工具独占配置。
+# 从源码安装时，把 <插件目录> 换成自己机器上的实际路径。
 - insert:
-    - id: dsh-sidebar-scratchpad
-      name: dsh-sidebar-scratchpad
+    - id: dsh-shiftnote
+      name: dsh-shiftnote

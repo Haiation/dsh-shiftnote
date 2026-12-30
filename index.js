@@ -1,31 +1,50 @@
 /**
- * dsh-sidebar-scratchpad — Host half.
+ * dsh-shiftnote — Host half.
  *
- * Two small host jobs, both optional to the rest of the plugin:
+ * Derived from Amy's dsh-sidebar-scratchpad (MIT). This fork uses its own
+ * namespace, storage directory, route and tool name; it never reads or writes
+ * the upstream plugin's state.
  *
- *   1. `POST /dsh-scratchpad/state` — the browser half mirrors the active
+ * Three small host jobs, all optional to the rest of the plugin:
+ *
+ *   1. `POST /dsh-shiftnote/state` — the browser half mirrors the active
  *      session's scratchpad (note text + to-do list) here whenever it changes,
  *      so the note also exists outside the page's localStorage. The file lives
- *      under `~/.dsh/dsh-sidebar-scratchpad/sessions/<session>.json`.
- *   2. `read_scratchpad` tool — lets the agent read that note and to-do list
- *      for its current session (e.g. when the user says "看看我草稿纸里写的").
+ *      under `~/.dsh/dsh-shiftnote/sessions/<session>.json`.
+ *   2. `read_shiftnote` tool — lets the agent read that note and to-do list
+ *      for its current session. Registered as a plain registry-ready DSH tool
+ *      definition, so the linked plugin needs no resolvable SDK copy at runtime.
+ *   3. `GET/POST /dsh-shiftnote/handoff` — a separate, single-slot store for
+ *      the last explicitly saved handoff snapshot. It lives in
+ *      `~/.dsh/dsh-shiftnote/handoff.json` and never shares writes with the
+ *      per-session scratchpads. A revision and snapshot id make late requests
+ *      harmless; clearing leaves a new revision with `snapshot: null`.
  *
  * The client bundle (`lib/client.js`) is shipped to the web GUI through the
- * `dsh.client` manifest in package.json; the sidebar tab, to-do list, error
- * watcher and task card all live there.
+ * `dsh.client` manifest in package.json; the sidebar tab, to-do list and
+ * neutral run observer live there. Nothing is sent automatically.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-export const name = 'dsh-scratchpad'
+export const name = 'dsh-shiftnote'
 
-const STATE_DIR = join(homedir(), '.dsh', 'dsh-sidebar-scratchpad', 'sessions')
-const ROUTE_PATH = '/dsh-scratchpad/state'
+const DSH_HOME = process.env.DSH_HOME && process.env.DSH_HOME.trim()
+  ? process.env.DSH_HOME.trim()
+  : join(homedir(), '.dsh')
+const STATE_DIR = join(DSH_HOME, 'dsh-shiftnote', 'sessions')
+const ROUTE_PATH = '/dsh-shiftnote/state'
+const HANDOFF_FILE = join(DSH_HOME, 'dsh-shiftnote', 'handoff.json')
+const HANDOFF_ROUTE_PATH = '/dsh-shiftnote/handoff'
 const MAX_BODY_BYTES = 512 * 1024
 const MAX_TEXT_CHARS = 200000
 const MAX_TODOS = 300
 const MAX_TODO_CHARS = 240
+const MAX_HANDOFF_BODY_BYTES = 256 * 1024
+const MAX_HANDOFF_CHARS = 20000
+const HANDOFF_ID = /^[A-Za-z0-9_-]{16,80}$/
+const HANDOFF_FIELDS = ['id', 'text', 'fromSessionId', 'savedAt', 'generatedAt', 'stamp']
 
 function sessionKey(sessionId) {
   const raw = typeof sessionId === 'string' ? sessionId.trim() : ''
@@ -75,6 +94,71 @@ function writeStored(sessionId, text, todos, updatedAt) {
   const temporary = file + '.' + process.pid + '.tmp'
   writeFileSync(temporary, JSON.stringify({ sessionId: sessionId, text: text, todos: todos, updatedAt: updatedAt }), 'utf8')
   renameSync(temporary, file)
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Validate and copy a snapshot. Unknown fields are rejected, never persisted. */
+function normalizeHandoffSnapshot(value) {
+  if (!isRecord(value)) return null
+  const keys = Object.keys(value)
+  if (keys.length !== HANDOFF_FIELDS.length || HANDOFF_FIELDS.some(function (key) { return !Object.prototype.hasOwnProperty.call(value, key) })) return null
+  if (typeof value.id !== 'string' || !HANDOFF_ID.test(value.id)) return null
+  if (typeof value.text !== 'string' || value.text.length === 0 || value.text.length > MAX_HANDOFF_CHARS) return null
+  if (typeof value.fromSessionId !== 'string' || value.fromSessionId.length > 200) return null
+  if (!Number.isSafeInteger(value.savedAt) || value.savedAt <= 0) return null
+  if (!Number.isSafeInteger(value.generatedAt) || value.generatedAt <= 0) return null
+  if (typeof value.stamp !== 'string' || value.stamp.length === 0 || value.stamp.length > 128) return null
+  return {
+    id: value.id,
+    text: value.text,
+    fromSessionId: value.fromSessionId,
+    savedAt: value.savedAt,
+    generatedAt: value.generatedAt,
+    stamp: value.stamp,
+  }
+}
+
+function sameHandoffSnapshot(left, right) {
+  return left !== null && right !== null && HANDOFF_FIELDS.every(function (key) { return left[key] === right[key] })
+}
+
+function readHandoffSlot() {
+  let raw
+  try {
+    raw = readFileSync(HANDOFF_FILE, 'utf8')
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { schema: 1, revision: 0, snapshot: null }
+    const unavailable = new Error('handoff unavailable')
+    unavailable.code = 'HANDOFF_UNAVAILABLE'
+    throw unavailable
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    if (!isRecord(parsed) || Object.keys(parsed).length !== 3 || parsed.schema !== 1 || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0) throw new Error('bad slot')
+    if (parsed.snapshot === null) return { schema: 1, revision: parsed.revision, snapshot: null }
+    const snapshot = normalizeHandoffSnapshot(parsed.snapshot)
+    if (!snapshot || parsed.revision === 0) throw new Error('bad snapshot')
+    return { schema: 1, revision: parsed.revision, snapshot: snapshot }
+  } catch (error) {
+    const unavailable = new Error('handoff unavailable')
+    unavailable.code = 'HANDOFF_UNAVAILABLE'
+    throw unavailable
+  }
+}
+
+function writeHandoffSlot(slot) {
+  mkdirSync(join(DSH_HOME, 'dsh-shiftnote'), { recursive: true })
+  const temporary = HANDOFF_FILE + '.' + process.pid + '.' + Date.now() + '.tmp'
+  try {
+    writeFileSync(temporary, JSON.stringify(slot), 'utf8')
+    renameSync(temporary, HANDOFF_FILE)
+  } catch (error) {
+    try { unlinkSync(temporary) } catch (cleanupError) { /* nothing of ours left to remove */ }
+    throw error
+  }
 }
 
 function sendJson(response, status, payload) {
@@ -166,12 +250,116 @@ async function handleStateRoute(request, response) {
   sendJson(response, 200, { ok: true, updatedAt: updatedAt })
 }
 
+async function handleHandoffRoute(request, response) {
+  if (request.method === 'GET') {
+    try {
+      const slot = readHandoffSlot()
+      sendJson(response, 200, { ok: true, revision: slot.revision, snapshot: slot.snapshot })
+    } catch (error) {
+      sendJson(response, 503, { ok: false, error: 'handoff unavailable' })
+    }
+    return
+  }
+  if (request.method !== 'POST') {
+    response.writeHead(405, { allow: 'GET, POST', 'content-type': 'application/json; charset=utf-8' })
+    response.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+    return
+  }
+  let body
+  try {
+    body = await readJsonBody(request, MAX_HANDOFF_BODY_BYTES)
+  } catch (error) {
+    const tooLarge = error && error.code === 'TOO_LARGE'
+    sendJson(response, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? 'payload too large' : 'invalid JSON' })
+    return
+  }
+  if (!isRecord(body) || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) {
+    sendJson(response, 400, { ok: false, error: 'invalid handoff request' })
+    return
+  }
+  let snapshot = null
+  if (body.action === 'publish') {
+    snapshot = normalizeHandoffSnapshot(body.snapshot)
+    if (!snapshot) {
+      sendJson(response, 400, { ok: false, error: 'invalid handoff request' })
+      return
+    }
+  } else if (body.action === 'clear') {
+    if (typeof body.snapshotId !== 'string' || !HANDOFF_ID.test(body.snapshotId)) {
+      sendJson(response, 400, { ok: false, error: 'invalid handoff request' })
+      return
+    }
+  } else {
+    sendJson(response, 400, { ok: false, error: 'invalid handoff request' })
+    return
+  }
+
+  let current
+  try {
+    current = readHandoffSlot()
+  } catch (error) {
+    sendJson(response, 503, { ok: false, error: 'handoff unavailable' })
+    return
+  }
+  const conflict = function () {
+    sendJson(response, 409, { ok: false, error: 'revision conflict', revision: current.revision, snapshot: current.snapshot })
+  }
+
+  if (body.action === 'publish') {
+    // Retrying the exact snapshot whose acknowledgement was lost is safe.
+    // The same id with different contents, or any old write after a newer
+    // snapshot/clear, is a conflict and must never be replayed on top.
+    if (current.snapshot && current.snapshot.id === snapshot.id) {
+      if (sameHandoffSnapshot(current.snapshot, snapshot)) {
+        sendJson(response, 200, { ok: true, revision: current.revision, snapshot: current.snapshot })
+      } else {
+        conflict()
+      }
+      return
+    }
+    if (body.expectedRevision !== current.revision) {
+      conflict()
+      return
+    }
+    const next = { schema: 1, revision: current.revision + 1, snapshot: snapshot }
+    try {
+      writeHandoffSlot(next)
+    } catch (error) {
+      sendJson(response, 500, { ok: false, error: 'could not save handoff' })
+      return
+    }
+    sendJson(response, 200, { ok: true, revision: next.revision, snapshot: next.snapshot })
+    return
+  }
+
+  // Clearing is at-most-once consumption. An already empty slot (including a
+  // newer tombstone) makes an old retry redundant, but never deletes another
+  // snapshot. A newer revision containing the same restored id is not proof
+  // that this old request may clear it.
+  if (current.snapshot === null) {
+    sendJson(response, 200, { ok: true, revision: current.revision, snapshot: null })
+    return
+  }
+  if (body.expectedRevision !== current.revision || current.snapshot.id !== body.snapshotId) {
+    conflict()
+    return
+  }
+  const next = { schema: 1, revision: current.revision + 1, snapshot: null }
+  try {
+    writeHandoffSlot(next)
+  } catch (error) {
+    sendJson(response, 500, { ok: false, error: 'could not clear handoff' })
+    return
+  }
+  sendJson(response, 200, { ok: true, revision: next.revision, snapshot: null })
+}
+
 function renderScratchpad(_args, value) {
   if (value.empty) {
-    return [{ type: 'text', text: 'The user’s scratchpad is empty for this session (no note and no to-dos).' }]
+    return [{ type: 'text', text: 'The user’s shiftnote is empty for this session (no note and no to-dos).' }]
   }
   const lines = []
-  lines.push('Scratchpad for session ' + value.sessionId + ':')
+  lines.push('Shiftnote for session ' + value.sessionId + ' (user-authored working memory; not verified workspace evidence):')
   lines.push('')
   lines.push('Note (' + value.text.length + ' chars):')
   lines.push(value.text === '' ? '(empty note)' : value.text)
@@ -188,49 +376,54 @@ function renderScratchpad(_args, value) {
 }
 
 const readScratchpadOptions = {
-  name: 'read_scratchpad',
+  name: 'read_shiftnote',
   host: 'independent',
   description: [
-    'Read the user’s scratchpad for this session — the free-form note and the to-do list in the right-sidebar “草稿纸 / Scratchpad” tab.',
+    'Read the user’s Shiftnote for this session — the free-form note and to-do list in the right-sidebar “交班笺 / Shiftnote” tab.',
     'Returns the note text and every to-do item with its done state (checked or not).',
-    'Use it when the user refers to their scratchpad, note, to-do list, or something they wrote there (e.g. “照我草稿纸里写的做”).',
-    'This is the user’s personal note, not the chat composer input box; it is read-only for you.',
+    'Use it when the user refers to their Shiftnote, note, to-do list, or something they wrote there.',
+    'This is the user’s personal working memory, not the chat composer and not fresh proof of files, tests or runtime state. Re-check stale or high-impact claims before acting; this tool is read-only for you.',
   ].join(' '),
   parameters: {
-    sessionId: {
-      type: 'string',
-      description: 'Optional session id to read. Omit it to read the current session’s scratchpad.',
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      sessionId: {
+        type: 'string',
+        description: 'Optional session id to read. Omit it to read the current session’s shiftnote.',
+      },
     },
   },
   output: {
     schema: {
       type: 'object',
       additionalProperties: false,
+      required: ['sessionId', 'empty', 'text', 'todos', 'counts'],
       properties: {
-        sessionId: { type: 'string', required: true },
-        empty: { type: 'boolean', required: true },
-        text: { type: 'string', required: true },
+        sessionId: { type: 'string' },
+        empty: { type: 'boolean' },
+        text: { type: 'string' },
         todos: {
           type: 'array',
-          required: true,
           items: {
             type: 'object',
             additionalProperties: false,
+            required: ['id', 'text', 'done'],
             properties: {
-              id: { type: 'string', required: true },
-              text: { type: 'string', required: true },
-              done: { type: 'boolean', required: true },
+              id: { type: 'string' },
+              text: { type: 'string' },
+              done: { type: 'boolean' },
             },
           },
         },
         counts: {
           type: 'object',
           additionalProperties: false,
-          required: true,
+          required: ['total', 'done', 'pending'],
           properties: {
-            total: { type: 'integer', required: true },
-            done: { type: 'integer', required: true },
-            pending: { type: 'integer', required: true },
+            total: { type: 'integer' },
+            done: { type: 'integer' },
+            pending: { type: 'integer' },
           },
         },
       },
@@ -245,6 +438,8 @@ const readScratchpadOptions = {
       ? args.sessionId.trim()
       : fromAgent
     const sessionId = wanted || 'default'
+    // Keep the same normalization as the route: an arbitrary session id must
+    // never become a path outside STATE_DIR.
     const stored = readStored(sessionId)
     const done = stored.todos.filter(function (item) { return item.done }).length
     return {
@@ -265,35 +460,28 @@ export function apply(ctx) {
         path: ROUTE_PATH,
         handler: handleStateRoute,
       })
-    }, 'dsh-scratchpad: scratchpad state route')
+    }, 'dsh-shiftnote: scratchpad state route')
+    hostCtx.effect(function () {
+      return hostCtx.webServer.register({
+        kind: 'exact',
+        path: HANDOFF_ROUTE_PATH,
+        handler: handleHandoffRoute,
+      })
+    }, 'dsh-shiftnote: last-handoff slot route')
   })
 
-  // The tool registry and the host tool kit are loaded lazily so a host that
-  // does not expose them still gets the sidebar note and error watcher.
+  // Register synchronously against the injected host service. The upstream
+  // dynamic import of @deepseek-ai/dsh-tools fails for a linked plugin outside
+  // node_modules; the registry itself accepts this registry-ready definition.
   ctx.inject(['tools'], function (toolCtx) {
-    let disposed = false
-    let unregister = null
     toolCtx.effect(function () {
+      const unregister = toolCtx.tools.register(readScratchpadOptions)
       return function () {
-        disposed = true
         if (typeof unregister === 'function') {
           try { unregister() } catch (error) { /* host is already tearing the row down */ }
         }
-        unregister = null
       }
-    }, 'dsh-scratchpad: read_scratchpad tool')
-    import('@deepseek-ai/dsh-tools').then(function (toolsModule) {
-      if (disposed) return
-      const defineTool = toolsModule && (toolsModule.defineTool || (toolsModule.default && toolsModule.default.defineTool))
-      if (typeof defineTool !== 'function') return
-      try {
-        unregister = toolCtx.tools.register(defineTool(readScratchpadOptions))
-      } catch (error) {
-        console.warn('[dsh-scratchpad] could not register read_scratchpad:', error && error.message ? error.message : error)
-      }
-    }, function (error) {
-      console.warn('[dsh-scratchpad] read_scratchpad tool unavailable:', error && error.message ? error.message : error)
-    })
+    }, 'dsh-shiftnote: read_shiftnote tool')
   })
 }
 

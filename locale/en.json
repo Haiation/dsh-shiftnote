@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Scratchpad",
-    "description": "Right-sidebar per-session scratchpad with notes, tickable to-dos and DSH-readable drafts. A header capsule shows live progress, a work slip logs each run, and a handoff note carries open work to your next session. Auto-pastes page errors.",
+    "title": "Shiftnote",
+    "description": "A quiet right-sidebar work surface: per-session notes, to-dos and run observation. Saved handoffs expire after 24 hours or when their source changes, and always require explicit copy or insert. No auto-send or automatic page-error pasting.",
     "detail": "docs/DETAIL.md"
   }
 }

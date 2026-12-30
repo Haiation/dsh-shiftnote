@@ -1,7 +1,7 @@
 {
-  "name": "dsh-sidebar-scratchpad",
-  "version": "0.5.0",
-  "description": "右侧栏草稿纸：每会话一张便签，带待办，可让 DSH 读草稿；任务运行时标题栏有小胶囊，收工后留一张收工小票；还能生成交接单，把进展带到下一个会话 / Per-session scratchpad in the right sidebar for DeepSeek Harness: to-dos, agent-readable notes, a header task capsule, a work slip after each run and a handoff note for your next session",
+  "name": "dsh-shiftnote",
+  "version": "0.3.0",
+  "description": "交班笺：DSH 右侧栏的轻量工作现场与显式交班层；分离人工手记、未完成待办和运行痕迹，防止把某时点的交接误当成当前环境的验证。",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -12,8 +12,9 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "check": "node --check index.js && node --check lib/client.js && node scripts/verify-package.mjs && node scripts/test-errorwatch.cjs",
-    "test": "node scripts/test-errorwatch.cjs"
+    "check": "node --check index.js && node --check lib/client.js && node scripts/verify-package.mjs && npm test",
+    "test": "node scripts/verify-package.mjs && node scripts/test-handoff.cjs && node scripts/test-client.cjs && node scripts/test-host.mjs",
+    "prepublishOnly": "npm test"
   },
   "files": [
     "index.js",
@@ -21,42 +22,36 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "docs/DETAIL.md",
-    "docs/DETAIL.zh.md",
-    "docs/preview.svg",
-    "assets",
-    "screenshots.json",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/USAGE_AND_ROLLBACK.md",
+    "docs/runtime-inserted-draft.png",
+    "docs/runtime-template-panel.png",
+    "docs/runtime-work-backups.png",
+    "docs/runtime-sync-skeleton.png",
+    "docs/runtime-host-handoff.png"
   ],
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
-  },
   "keywords": [
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
-    "plugin",
     "scratchpad",
-    "notes",
-    "todo",
     "handoff",
-    "task-capsule",
-    "work-slip",
-    "sidebar",
-    "sticky-notes"
+    "evidence",
+    "local-first"
   ],
   "license": "MIT",
-  "author": "Amy",
-  "homepage": "https://github.com/AAAlpha2128/dsh-sidebar-scratchpad#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/AAAlpha2128/dsh-sidebar-scratchpad.git"
-  },
-  "bugs": {
-    "url": "https://github.com/AAAlpha2128/dsh-sidebar-scratchpad/issues"
+  "author": "Shiftnote contributors; derived from dsh-sidebar-scratchpad by Amy",
+  "upstream": {
+    "name": "dsh-sidebar-scratchpad",
+    "author": "Amy",
+    "url": "https://github.com/AAAlpha2128/dsh-sidebar-scratchpad",
+    "commit": "a12c463310fa81035fd39d248a655ad2da22fe2f",
+    "license": "MIT"
   },
   "engines": {
     "node": ">=22.19.0",

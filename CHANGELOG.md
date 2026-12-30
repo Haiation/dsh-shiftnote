@@ -1,118 +1,76 @@
 # Changelog
 
-## 0.5.0 — 2026-12-28
+## 0.3.0 — 2026-12-30
 
-### Added
+### 新增
 
-- **兼容 DSH 0.3.x 与 0.4.x**：`engines.dsh` 改为 `>=0.3.0-rc.3 <0.5.0-0`。
-  - DSH 0.3.x：继续读取会话快照里旧的 `legacy` 结构；
-  - DSH 0.4.x（自 `0.4.0-rc.1` 起）：任务胶囊与收工小票改读按 key 索引的新会话节点（`assistant-step`、`tool-call` 的 `data.root`、`turn-error` 等），不再依赖已被移除的 `legacy` 字段。运行中的工具调用（准备中 / 已开始）、流式回复、已完成的工具结果、隐藏步骤与 `turn-error` 都按新节点语义统计；收工小票的用时、步数、工具调用、读改文件、命令与报错数字与旧版保持一致。
-- 离线测试新增第 25 项「chat snapshot compatibility: 0.3.x legacy shape and 0.4.x keyed nodes」：直接按 0.4.x 的节点结构构造新快照，验证运行中视图（2 个工具调用、流式回复、隐藏步骤过滤）、收工统计、`✓ 已收工` 胶囊与快照缓存引用稳定。
+- **最后一份交班单由宿主保管**：显式点击“复制交班单”或“插入草稿”后，把该次快照写入独立单槽位 `$DSH_HOME/dsh-shiftnote/handoff.json`；不再只依赖某个浏览器的 `localStorage`。预览仍只读；普通手记、待办、模板和工作备份各自原来的存储不变，不把最后一份快照混入它们。
+- **读回、恢复与明确边界**：打开插件从宿主读回最近一次显式保存的快照；同源的新页面、不同会话或宿主重启后可重新读取。浏览器缓存仅作镜像，宿主不可达时显示不可用而非把缓存冒充权威。旧版浏览器快照不会悄悄导入或覆盖宿主；需要时可显式导入为空槽位的初始值。
+- **并发保护与失败恢复**：宿主为单槽位维护递增修订号，写入/清除须匹配预期修订；相同快照、同会话的丢回执重试幂等，不重复递增或覆盖更新版本。冲突时显示宿主当前版本并让用户重新生成、保存或插入。仅插入成功后消费快照；若聊天输入区拒绝写入，自动尝试恢复原快照，恢复失败可重试恢复而不会重复插入。此保证限于已实现的单宿主请求顺序与客户端补偿，不宣称跨进程分布式事务。
 
-### Changed
+### 测试与文档
 
-- README 兼容性说明更新为支持 DSH 0.3.x 与 0.4.x，并分别说明两代快照的读取方式；测试从 24 项增至 25 项。
+- 扩展宿主真实 HTTP 测试，覆盖独立文件/路径隔离、空槽位、发布/读回、非法载荷与大小限制、乐观并发冲突、幂等重试、过期或错误修订清除、损坏槽位和 `DSH_HOME` 回退；客户端模拟宿主覆盖权威读取、旧缓存不冒充、丢回执重试、并发冲突、清除失败、`setDraft` 抛错后的补偿以及异步插入使用最新草稿。最终结果见本次交付回执。
+- 在 bundled DSH 0.3.0-rc.4 的独立 `DSH_HOME` 与测试 profile 中实际加载并验证：手记与待办继续进入各自会话 JSON；生成并复制交班单后，独立宿主槽位有对应正文、时间与指纹，清掉该隔离页面的插件本地存储并重载后，从宿主恢复同一修订和快照；再次保存更新槽位，修订递增。截图见 `docs/runtime-host-handoff.png`。真实宿主目录未被写入；临时隔离实例及运行文件已按精确名称清理。
+- 同步 README 与使用/回滚说明。新能力不包含 AI 总结、自动发送、云同步、历史版本或备份数量扩充；0.2 的工作备份仍是每会话最近 5 份的浏览器本地副本，不是交班单历史版本库。普通手记/待办仍以浏览器为主记录并镜像到宿主，清站点数据后的浏览器回填不在本轮范围。
 
-### Notes
+### 公开发布候选整理
 
-- 界面、交互与文案没有变化（同 0.4.1）；`assets/screenshot-*.png` 与 `docs/preview.svg` 仍是 0.4.1 的界面示意。
-- 实机验证：Windows 桌面端 `0.3.0-rc.3` 全量验证；另在隔离的 `0.4.0-rc.1` Web 实例上实测插件正常加载（插件页显示「草稿纸 · 运行中」、版本 v0.5.0、bundle 含本插件）。该隔离实例只验证到插件加载层，会话内的任务胶囊与收工小票由离线兼容测试按新节点结构覆盖。
+- 运行行为与本版相同；移除 `package.json` 的 `private` 标记，加入 `prepublishOnly` 测试门禁，保持运行时零第三方依赖。
+- 重写公共安装、使用、停用、移除、数据清理与回滚说明；README、NOTICE 和 bundle 注释明确区分上游、派生改动、实机验证边界与尚未发布的候选状态，移除私有环境绝对路径。
+- 自检增加公共文本的机器路径与令牌形态残留检查；发布前运行完整 `npm test`，并核对 npm 包名状态、官方插件目录提交规则与发布产物清单。此整理不改变手记、交班、模板、备份、同步或宿主快照的运行时语义。
 
-## 0.4.1 — 2026-12-27
+## 0.2.1 — 2026-12-30
 
-### Added
+### 新增
 
-- **交接单（Handoff note）**：草稿纸底部的「交接单 · 把进展留给下一个会话」。把还没勾掉的待办、最近一轮收工小票和便签原文按顺序合成一段进展摘要（`【交接单 · 请接手】` 开头，结尾请接手方先复述理解与下一步计划）；软上限约 6000 字，已记进便签的小票不会重复出现。弹窗里可预览全文，**复制交接单** 或 **插入输入框**（只追加、不清空、不发送）；Esc、点外面或 × 关闭。
-  - 生成时自动存为本机的「上一会话的交接单」（`dsh-scratchpad.v1.last-handoff`，不上传、不写进会话记录）；新开一个还没有便签、待办或小票的会话时，草稿纸顶部提示「上一会话留了一份交接单」，可 **查看并带入**、**不用了，清除这份交接单**，或点 × 暂时收起。
-  - 点「插入输入框」后清除记录并收起提示；只复制不清除。新会话已有自己的内容时不提示，点底部的交接单生成的是新会话自己的交接单并替换旧记录。
-- 中英文界面文案、README 用法与数据说明、详情图、商店截图同步更新为 0.4.1 的界面。
+- **同步状态可见与轻量重试**：交班笺编辑器下方依据真实同源 HTTP 回执显示“正在同步”“已同步到宿主 HH:mm”或“仅本机保存，尚未同步到宿主”。失败时只提供行内“重试同步”，不弹窗；重试发送当前最新内容。每次写入递增版本，后台回执绑定对应版本，较早请求的成功或失败不能把更新后的草稿误标为已同步。只读预览、复制、插入边界以及模板、备份、多窗口同步均保持原行为。
+- **一键插入手记骨架**：编辑器下方“＋新建手记”只追加纯文本 `目标 / 已确认 / 未完成 / 下一步 / 不要重复` 五字段。骨架插入当前光标之后（选区保留，不替换选中文字），自动与原文隔开；完成后焦点回到编辑器并停在“目标：”之后。它不生成 AI 总结、不调用模型，也不会把文字插入聊天输入框。
 
-### Changed
+### 测试与文档
 
-- 测试 `scripts/test-errorwatch.cjs` 从 22 项扩到 24 项：新增交接单两段——禁用态与空状态、预览文本（未完成待办、已记到便签的小票去重、便签截断、已完成计数）及复制 / 插入、带入新会话提示、查看并带入、清除、新会话已有内容时不提示、6000 字上限。
+- 客户端回归从 20 组增至 22 组：新增同步请求顺序/版本归属、HTTP 失败及 `{ok:false}` 回执、重试期间与恢复后的状态、迟到回执隔离；以及空稿、光标处、文中、选区和已有多行下的纯文本骨架插入、焦点/光标恢复与本地持久化。
+- 在 bundled DSH 0.3.0-rc.4 的独立 `DSH_HOME` 和测试 profile 中实跑：真实同源写入显示宿主同步回执；在隔离页面受控拒绝一次 `fetch` 后仅本机显示失败与重试，未写入宿主；恢复网络后重试成功并核对隔离宿主 JSON。实际点击插入骨架，保留原文并显示五行，聊天输入框仍为空；核对宿主镜像仅含预期草稿。新增一张隔离运行截图。
+- 同步本说明、README、使用/回滚边界。版本仍为 `private: true` 的本地分支；未写入日常 profile，未重启或重载日常宿主，未创建提交或推送。最后一份交班快照的宿主持久化、刷新后从宿主读回、历史版本与云同步仍不在本版范围内。
 
-### Notes
+## 0.2.0 — 2026-12-30
 
-- `assets/screenshot-1.png`、`assets/screenshot-2.png` 与 `docs/preview.svg` 已换成 0.4.1 界面示意：含便签与待办、标题栏任务胶囊、顶部收工小票和底部交接单入口（按真实布局与文案重绘，不是截屏；浮层与交接单弹窗未在图中展开）。
+### 新增
 
-## 0.4.0 — 2026-12-25
+- **交接模板**：右栏“交接模板”轻面板允许自定义标题、说明、段落顺序与留空，使用 `{{title}}`、`{{guard}}`、`{{todos}}`、`{{receipt}}`、`{{note}}` 五个白名单变量；固定接手约定与不自动发送说明始终附在末尾，不能由模板删改。提交时校验结构、未知变量、必填项和正文非空；非法输入不覆盖当前模板。保存后显示“自定义”，支持一键“恢复默认”并清掉本地自定义项。
+- **工作备份**：每会话最多保留最近 5 份不同的手记/待办快照，按内容签名去重；打开插件可在首次实际变化或恢复前自动留旧副本，自动副本有节流，也可点“立即备份”。备份显示时间、原因、文字与待办数；点“恢复”先留恢复前状态，再回退手记/待办并显示成功反馈。备份清空与主手记清空彼此独立。
+- **重复待办提示**：新增待办先做规范化比较；已有同样内容时不追加，保留草稿并提示，不改变原勾选状态。
+- **同源多窗口协作**：同浏览器同源的 DSH 标签页通过 `BroadcastChannel` 传递更新；接收方没有未保存的本地草稿时自动同步。存在本地草稿时不覆盖，把另一窗口版本存进备份并提示冲突。同步仅在本地同源窗口生效，不是云同步。
+- **界面收敛**：模板/备份作为按需展开的面板；改善卡片布局、保存状态/字数反馈、恢复结果提示与工具栏分组；保留显式预览、复制、插入草稿和清空确认的原有边界。
 
-### Added
+### 测试与文档
 
-- **待办清单（To-dos）**：便签正文下方新增待办区。输入后按 Enter 或点 ＋ 添加，Esc 取消；点圆圈或文字勾选 / 取消；铅笔改文字（Enter 保存，Esc 取消）；垃圾桶删除；全部完成后计数变成「全部完成」徽标。待办与便签存在同一条记录里（`{ text, updatedAt, todos }`），按会话分开；清空便签正文时保留待办；最多 300 条、每条最长 200 字（输入时限制 200 字，读取旧数据时统一归一化、去空白、补齐 id）。
-- **让 DSH 读草稿（`read_scratchpad` 工具）**：宿主侧注册 `read_scratchpad` 工具，DSH 可在对话中读取当前会话的便签正文与待办（`{ sessionId, empty, text, todos, counts }`）。为让工具读到，客户端把同一份状态镜像到本机 `~/.dsh/dsh-sidebar-scratchpad/sessions/<session>.json`（经同源路由 `/dsh-scratchpad/state`，GET 读取 / POST 保存，只接受当前会话）。
-- **标题栏任务胶囊 + 可拖动进度浮层**：一轮任务运行期间，会话标题栏右侧出现一枚小胶囊（`● 正在干活 · 00:42`；窄窗口只留圆点和时间），不占正文、不挡消息。点开后在下方展开浮层，显示已用时 / 步数 / 工具调用 / 输出字数；浮层可按住顶部拖动，松手吸附到最近的屏幕边缘或角落并记住位置（`dsh-scratchpad.v1.task-dock-pos`）；双击标题或点定位按钮复位到标题栏；Esc、点外面、点 × 收起。运行结束胶囊变为 `✓ 已收工` 并短暂停留后淡出。
-  - 去掉了 0.4.0 开发中途试做的「输入框上方悬浮大卡片」与「普通 / 专业」双模式：DSH 自己已有运行状态条（正在调用工具 / 深度求索中 / 内置待办），大卡片重复且遮挡输入框；现在胶囊只补充 DSH 不显示的量化进度。
-- **收工小票（Work slip）**：任务结束后在草稿纸面板顶部出现的记录卡：用时、步数、工具调用次数、输出字数，以及读了 / 改了哪些文件（含 `apply_patch` 解析）、运行了多少条命令、查了多少次资料、搜索次数、其他工具次数、报错次数。只统计刚结束的这一轮，不累计历史；没动工具的纯聊天轮次会注明「这一轮没有动工具，只是聊了聊」。同一会话新的一轮开始时替换上一张。
-  - **记到便签**：把本轮整理成一段工作日志（`🧾 收工小票 · 日期` + 用时 / 步数 / 工具调用 / 输出字数 + 文件与命令摘要）追加到便签末尾；记录被修改前的原文，按钮变为「已记到便签」；点 **撤销** 删掉刚追加的这段、恢复原文（若你之后又改了便签，则只做安全校验，不覆盖你的新内容）。
-  - **忽略 / ×**：关闭并清掉本会话小票；便签内容不变；下一轮结束会生成新的小票。
-  - 小票存本机 `dsh-scratchpad.v1.receipt.<会话ID>`，只在草稿纸面板打开时显示。
+- 客户端回归从 14 组扩到 20 组，覆盖模板合法/非法/恢复默认、备份上限/去重/恢复前留底/清空隔离、重复待办、模拟同源消息的干净同步与脏草稿冲突；宿主、交班格式化和私有包自检继续通过。
+- 在 bundled DSH 0.3.0-rc.4 的隔离 `DSH_HOME` / 测试 profile 中实际加载并操作模板、重复待办、备份与恢复、恢复默认；同源两个真实标签页实测干净同步与脏草稿保护。新增两张实机截图并接入 README 与打包清单。
+- 更新使用/安装/回滚说明；仍为 `private: true` 的本地分支，未提交、未推送、未改日常 profile，也未声称完成跨设备或所有浏览器故障下验证。
 
-### Changed
+## 0.1.0 — 2026-12-30
 
-- 便签存储记录从 `{ text, updatedAt }` 扩展为 `{ text, updatedAt, todos }`；读取 0.3.x 旧记录时自动补空待办。
-- 头部工具栏注册两个组件：报错自动贴入（`dsh-scratchpad-error-watch`，order -2）与任务胶囊（`dsh-scratchpad-task-card`，order -1；界面标识 `data-dsh-scratchpad-task-dock`）。
-- README 更新：新增待办、让 DSH 读草稿、任务胶囊与收工小票的用法说明；「数据与隐私」如实说明本机镜像文件、小票与 `read_scratchpad` 的读取时机。
-- 商店元数据（`locale/*.json`、`docs/awesome-dsh-plugin-entry.yml`、`package.json`）更新：描述改为待办 + 读草稿 + 标题栏任务胶囊 + 收工小票。
-- 测试：`scripts/test-errorwatch.cjs` 从 16 项扩到 22 项，覆盖待办交互、待办归一化与宿主镜像、任务胶囊（标题栏内、浮层、拖动/吸附/复位、Esc/外部点击、收工停留、计时、监听器清理）、收工小票数据（仅统计当前轮、工具分类、空轮忽略）、小票在草稿纸里的统计 / 记到便签 / 撤销 / 忽略与实时到达。
+私有的本地交班层，派生自 `dsh-sidebar-scratchpad` commit `a12c463310fa81035fd39d248a655ad2da22fe2f`（MIT，Amy）。
 
-### Notes
+### 保留的上游底座
 
-- 0.4.0 的待办区、收工小票与标题栏胶囊尚未出现在商店截图 / 详情页插画里：`assets/screenshot-1.png`、`assets/screenshot-2.png` 与 `docs/preview.svg` 仍是 0.3.x 的界面示意，等新版界面在实机确认后再更新。
+- 右侧栏分会话便签、待办、运行痕迹小票和运行中任务卡。
+- 显式交班预览、指纹与时效保护、过期确认、一次性消费与只读工具。
+- 以轻量 React 运行时驱动客户端逻辑的测试；不引入新的第三方依赖。
 
-## 0.3.1 — 2026-12-22
+### 本分支改动
 
-### Fixed
+- 重命名并重新定位为“交班笺 / Shiftnote”，语言元数据更新为本地、显式、可核验的会话交接。
+- 服务端状态目录遵循 `DSH_HOME`；未设置时才回退到 `~/.dsh`。修复隔离测试时写向真实主目录的问题。
+- 宿主工具通过注入的 `tools.register` 同步注册并返回释放函数；改用标准 JSON Schema 参数/输出声明，去掉 linked 插件加载不到动态 SDK 模块的路径。
+- 保留只读工具 `read_shiftnote`，语义限定为读取用户当前/指定会话的手记与待办，不构成新鲜验证。
+- 不注册上游的页面报错自动贴入观察器；不保留其远程事件监听/自动粘贴实现与测试。客户端只向同源 `/dsh-shiftnote/state` 镜像状态。
+- 新增 `scripts/test-host.mjs` 覆盖隔离存储、回退、路径清理、工具输出与卸载；新增 `scripts/test-client.cjs`、`scripts/test-handoff.cjs` 作为交班回归集。
+- 重新整理私有包清单、自检脚本、中文 README、NOTICE 与实机截图；移除上游商店提交专用的旧截图、示例图和过时元数据。
+- 新增独立《使用、安装与回滚说明》并由包自检验证关键章节及 README 链接；日常 profile 安装/回滚保持为待执行清单，未在交付中改写 live。
 
-- **Auto-paste missed failures in DSH's built-in browser.** A failed page load is shown there as a `.failure[role="status"]` notice ("页面加载失败；请刷新重试或在系统浏览器中打开。" / "页面加载失败 (-102): ERR_CONNECTION_REFUSED"), not as `role="alert"`. The watcher now treats visible `.failure` notices as error notices too, so opening a site whose server is down (or any page that fails to load) pastes `【页面报错】…` into the draft.
-- **Error-level console messages from pages in the built-in browser** are now quoted as `【网页报错】…` with a short `source:line` suffix: uncaught page script errors and failed resources logged by the web view. Warning/info messages are ignored.
+### 验证快照
 
-### Changed
-
-- DSH's own computer-use preview overlay ("应用投屏") failures such as "无法显示预览画面 Native channel closed." are skipped — they belong to the agent's preview channel and no longer fill the draft while the computer tool is in use.
-- README: "报错自动贴入会贴什么" now lists browser load failures and web-page console errors, and explains the limit — errors that exist only inside the page's own rendered text cannot be read from the web view.
-- Tests: `scripts/test-errorwatch.cjs` grows from 13 to 16 scenarios (browser load failure, overlay noise skipped, web-view console errors incl. dedupe and listener cleanup).
-
-## 0.3.0 — 2026-12-22
-
-### Added
-
-- **Auto-paste page errors** (报错自动贴入): a persistent switch in the session header (registered in `conversation.session.header.utilities`, order -2). It is on by default, can be turned off with one click, and remembers the choice.
-  - Quotes a failed turn's title, message and error code (the red "本轮运行失败 / 任务已停止" row); skips max-token warnings, hidden rows, rows already on screen, and rows that appear during a 1.2 s cool-down after switching sessions.
-  - Quotes newly shown, visible `role="alert"` notices that read like errors; ignores success banners and neutral toasts, and also catches error text filled into a container after it appeared.
-  - Quotes uncaught script errors and unhandled promise rejections (`window` error / `unhandledrejection`), skipping cross-origin "Script error." noise.
-  - Appends to the composer draft only — never sends, never overwrites existing text. Skips when the draft already exceeds 8000 characters, clips a single block to 1200 characters, de-duplicates identical blocks within 4 s and blocks already present in the draft, and restores the draft if the composer refuses the update.
-  - The switch flashes and announces "报错已贴入输入框 / Error pasted into the input box" for screen readers after each paste.
-
-### Changed
-
-- README rewritten for end users: feature and usage docs, data/privacy notes, compatibility and feedback; publishing, store-submission and internal implementation notes removed.
-- Screenshots (`assets/screenshot-1.png`, `assets/screenshot-2.png`) updated to show the new header switch.
-- Storefront metadata (`locale/*.json`, `docs/awesome-dsh-plugin-entry.yml`) updated to mention the new capability.
-
-## 0.2.0 — 2026-12-21
-
-First public release, prepared for the DSH plugin market.
-
-### Added
-
-- Bilingual storefront/doc metadata: `locale/en.json`, `locale/zh.json` (`meta.title`, `meta.description`, `meta.detail`), exported as `./locale/*.json`.
-- Plugin icon `icon.svg` (36×36, flat, text-free), exported as `./icon`.
-- Detail-page illustration `docs/preview.svg` (640×300, text-free) with `docs/DETAIL.md` / `docs/DETAIL.zh.md` (one image line each).
-- Storefront assets: `assets/screenshot-1.png` (中文), `assets/screenshot-2.png` (English), `assets/icon-180.png` (raster tile) and `screenshots.json`.
-- `scripts/verify-package.mjs` — dependency-free metadata check wired into `npm run check`.
-- `repository`, `homepage`, `bugs`, `engines.dsh`, `engines.node` and market keywords in `package.json`.
-
-### Changed
-
-- Renamed the package from `dsh-scratchpad` to **`dsh-sidebar-scratchpad`**: the npm name `dsh-scratchpad` is already taken by an unrelated plugin, and the market already lists two plugins called `dsh-scratchpad`. The browser module id and `cordis.patch.yml` row name follow the new package name. Tab type / slot key / `localStorage` prefix intentionally stay `dsh-scratchpad` so existing notes and an open tab survive the rename; guide title and UI copy are unchanged (“草稿纸” / “Scratchpad”).
-
-### Unchanged (baseline from the internal 0.1.0)
-
-- Per-session note in the right sidebar, autosaved to `localStorage` (`dsh-scratchpad.v1.<sessionId>`), copy, insert into composer draft, two-step clear, character count, save status, storage-unavailable hint.
-- Light/dark theme-token styling, `zh` / `en` UI, guide card entry, narrow-sidebar container query, reduced-motion fallback.
-- No runtime dependencies, no build step; `index.js` host half is intentionally empty.
-
-## 0.1.0 — internal
-
-- First working version, installed locally in the desktop profile via `link:`; never published to npm or the market.
+- 在本机随宿主附带的 DSH 运行时中以独立 `DSH_HOME` 和测试 profile 实跑：加载、手记/待办落盘、预览、复制保存与插入草稿通过。
+- 完整语义与边界见 [README](README.md)；真实第二会话的自动恢复横幅未在无登录隔离环境中端到端实测。

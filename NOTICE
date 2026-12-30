@@ -1,0 +1,31 @@
+dsh-shiftnote（交班笺）
+=======================
+
+Shiftnote is an independent modified fork of dsh-sidebar-scratchpad by Amy.
+It is not an official release of, or endorsed by, the upstream author.
+
+Upstream: https://github.com/AAAlpha2128/dsh-sidebar-scratchpad
+Upstream author: Amy
+Upstream commit: a12c463310fa81035fd39d248a655ad2da22fe2f
+Upstream license: MIT (see LICENSE; the original copyright notice is retained)
+
+This fork keeps the upstream per-session scratchpad, to-do list, run receipt
+and explicit handoff workflow. It adds or changes:
+
+- handoff review with source fingerprints, expiry, confirmation and one-shot use;
+- optional handoff templates with a fixed evidence guard and validation;
+- bounded, content-deduplicated local work backups;
+- same-origin multi-window updates that preserve unsynced local drafts;
+- versioned host-mirror acknowledgements and a plain-text note skeleton;
+- one host-owned handoff slot with optimistic revisions and idempotent retry;
+- DSH_HOME-aware storage, synchronous host tool registration and read-only tools;
+- a renamed UI and metadata, explicit privacy boundaries, and additional tests.
+
+The upstream auto-paste watcher for page errors is intentionally not included.
+Shiftnote never automatically sends chat messages, summarizes with a model,
+uploads notes to a cloud service, or reads browser storage from the host tool.
+It has no runtime npm dependencies. The plugin is local plaintext software,
+not an encrypted vault or an audit system.
+
+The MIT license applies to this modified version. It is provided as-is without
+warranty. See README.md for the tested scope and known limitations.
