@@ -214,6 +214,25 @@ try {
   }
 
   {
+    const fresh = () => sessionOf({ events: [ev(1, userMessage('继续'))] })
+    const current = (snapshot) => writeRaw({ schema: 3, revision: 1, snapshot, sourceWorkspace: 'c:\\work\\alpha' })
+    const chosen = makeSnapshot({ savedAt: now - 30 * 60 * 60 * 1000, renewedAt: now - 10 * 60 * 1000, ttlMs: 72 * 60 * 60 * 1000 })
+    current(chosen)
+    assertInjected(await step(fresh()), chosen)
+    current({ ...chosen, renewedAt: now - 72 * 60 * 60 * 1000 - 1 })
+    assertNotInjected(await step(fresh()))
+    current({ ...chosen, savedAt: now - 30 * 60 * 60 * 1000, ttlMs: undefined })
+    assertNotInjected(await step(fresh()))
+    writeSlot(makeSnapshot({ savedAt: now - 30 * 60 * 60 * 1000 }))
+    assertNotInjected(await step(fresh()))
+    current({ ...chosen, renewedAt: now + 6 * 60 * 1000 })
+    assertNotInjected(await step(fresh()))
+    current({ ...chosen, renewedAt: now + 60 * 1000 })
+    assertInjected(await step(fresh()), { ...chosen, renewedAt: now + 60 * 1000 })
+    ok('lifetime uses renewedAt when present, honors a chosen 72-hour window beyond savedAt, defaults old snapshots to 24 hours and rejects bad clocks')
+  }
+
+  {
     writeSlot()
     const author = sessionOf({ id: source, events: [ev(1, userMessage('继续'))] })
     assertNotInjected(await step(author))

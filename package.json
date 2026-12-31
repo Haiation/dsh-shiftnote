@@ -1,6 +1,6 @@
 {
   "name": "dsh-shiftnote",
-  "version": "0.4.0",
+  "version": "0.4.1-local.0",
   "description": "交班笺：DSH 右侧栏的本地交接层；把最近一份未过期的人工交班自动续接到同工作区的新会话、压缩恢复与续跑中，并标明来源、时点与非实时验证边界。",
   "type": "module",
   "main": "./index.js",

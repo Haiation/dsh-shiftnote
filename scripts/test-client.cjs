@@ -202,26 +202,70 @@ const hostSync = []
 const clipboardWrites = []
 let fakeHandoffSlot = { revision: 0, snapshot: null }
 function resetFakeHandoff() { fakeHandoffSlot = { revision: 0, snapshot: null } }
+function fakeHandoffStatus() {
+  const snapshot = fakeHandoffSlot.snapshot
+  if (!snapshot) return { state: 'empty', autoResume: false, ttlMs: 0, savedAt: 0, renewedAt: null, expiresAt: 0, remainingMs: 0 }
+  const now = Date.now()
+  const ttlMs = snapshot.ttlMs || 24 * 60 * 60 * 1000
+  const anchorAt = snapshot.renewedAt || snapshot.savedAt
+  const expiresAt = Number.isSafeInteger(snapshot.expiresAt) && snapshot.expiresAt > anchorAt
+    ? snapshot.expiresAt
+    : anchorAt + ttlMs
+  const remainingMs = expiresAt - now
+  const state = anchorAt > now + 5 * 60000 ? 'clock' : now >= expiresAt ? 'expired' : 'active'
+  return {
+    state, autoResume: state === 'active',
+    ttlMs, savedAt: snapshot.savedAt, renewedAt: snapshot.renewedAt || null,
+    expiresAt, remainingMs,
+  }
+}
+function sameFakeSnapshot(left, right) {
+  if (!left || !right) return false
+  return ['id', 'text', 'fromSessionId', 'savedAt', 'generatedAt', 'stamp'].every((key) => left[key] === right[key]) &&
+    left.ttlMs === right.ttlMs
+}
 function fakeHandoffResponse(method, body) {
   const reply = (status, data) => Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(data) })
-  if (!method || method === 'GET') return reply(200, { ok: true, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot })
+  const current = () => ({ ok: true, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot, status: fakeHandoffStatus() })
+  const conflict = (error) => reply(409, { ok: false, error, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot, status: fakeHandoffStatus() })
+  if (!method || method === 'GET') return reply(200, current())
   if (method !== 'POST' || !body || typeof body !== 'object') return reply(400, { ok: false })
   if (body.action === 'publish' && body.snapshot && typeof body.snapshot.id === 'string') {
     if (fakeHandoffSlot.snapshot && fakeHandoffSlot.snapshot.id === body.snapshot.id) {
-      if (JSON.stringify(fakeHandoffSlot.snapshot) === JSON.stringify(body.snapshot)) return reply(200, { ok: true, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot })
-      return reply(409, { ok: false, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot })
+      if (sameFakeSnapshot(fakeHandoffSlot.snapshot, body.snapshot)) return reply(200, current())
+      return conflict('handoff conflict')
     }
-    if (body.expectedRevision !== fakeHandoffSlot.revision) return reply(409, { ok: false, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot })
-    fakeHandoffSlot = { revision: fakeHandoffSlot.revision + 1, snapshot: JSON.parse(JSON.stringify(body.snapshot)) }
-    return reply(200, { ok: true, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot })
+    if (body.expectedRevision !== fakeHandoffSlot.revision) return conflict('handoff conflict')
+    const now = Date.now()
+    const ttlMs = body.snapshot.ttlMs || 24 * 60 * 60 * 1000
+    fakeHandoffSlot = {
+      revision: fakeHandoffSlot.revision + 1,
+      snapshot: { ...JSON.parse(JSON.stringify(body.snapshot)), renewedAt: now, expiresAt: now + ttlMs },
+    }
+    return reply(200, current())
   }
   if (body.action === 'clear' && typeof body.snapshotId === 'string') {
-    if (fakeHandoffSlot.snapshot === null) return reply(200, { ok: true, revision: fakeHandoffSlot.revision, snapshot: null })
+    if (fakeHandoffSlot.snapshot === null) return reply(200, current())
     if (body.expectedRevision !== fakeHandoffSlot.revision || fakeHandoffSlot.snapshot.id !== body.snapshotId) {
-      return reply(409, { ok: false, revision: fakeHandoffSlot.revision, snapshot: fakeHandoffSlot.snapshot })
+      return conflict('handoff conflict')
     }
     fakeHandoffSlot = { revision: fakeHandoffSlot.revision + 1, snapshot: null }
-    return reply(200, { ok: true, revision: fakeHandoffSlot.revision, snapshot: null })
+    return reply(200, current())
+  }
+  if (body.action === 'renew' && typeof body.snapshotId === 'string') {
+    let snapshot = fakeHandoffSlot.snapshot
+    if (!snapshot || body.expectedRevision !== fakeHandoffSlot.revision || snapshot.id !== body.snapshotId) return conflict('handoff conflict')
+    const before = fakeHandoffStatus()
+    if (before.state !== 'active') return conflict('handoff not renewable')
+    const now = Date.now()
+    snapshot = {
+      ...snapshot,
+      ttlMs: snapshot.ttlMs || before.ttlMs,
+      renewedAt: now,
+      expiresAt: before.expiresAt + 24 * 60 * 60 * 1000,
+    }
+    fakeHandoffSlot = { revision: fakeHandoffSlot.revision + 1, snapshot: JSON.parse(JSON.stringify(snapshot)) }
+    return reply(200, current())
   }
   return reply(400, { ok: false })
 }
@@ -253,8 +297,9 @@ const sandbox = {
   fetch(path, options) {
     let body = null
     try { body = JSON.parse(options && options.body ? options.body : 'null') } catch (error) { body = options && options.body }
-    hostSync.push({ path, method: options && options.method, body })
-    if (path === '/dsh-shiftnote/handoff') return fakeHandoffResponse(options && options.method, body)
+    const pathname = String(path).split('?')[0]
+    hostSync.push({ path: pathname, url: String(path), method: options && options.method, body })
+    if (pathname === '/dsh-shiftnote/handoff') return fakeHandoffResponse(options && options.method, body)
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) })
   },
 }
@@ -1483,7 +1528,7 @@ async function main() {
       storage.set(CACHE, JSON.stringify({ schema: 1, revision: 4, snapshot: cached }))
       const realFetch = originalFetch
       sandbox.fetch = function (path, options) {
-        if (path === ROUTE && (!options || !options.method || options.method === 'GET')) return failedReply()
+        if (String(path).split('?')[0] === ROUTE && (!options || !options.method || options.method === 'GET')) return failedReply()
         return realFetch(path, options)
       }
       u = mountNote({ sessionId: 'host-down' })
@@ -1501,8 +1546,8 @@ async function main() {
       storage.set('dsh-shiftnote.v1.retry-publish', entry('回执丢了，但宿主已经保存。'))
       let dropAck = true
       sandbox.fetch = function (path, options) {
-        const body = path === ROUTE ? requestBody(options) : null
-        if (path === ROUTE && body && body.action === 'publish' && dropAck) {
+        const body = String(path).split('?')[0] === ROUTE ? requestBody(options) : null
+        if (String(path).split('?')[0] === ROUTE && body && body.action === 'publish' && dropAck) {
           dropAck = false
           realFetch(path, options)
           return Promise.reject(new Error('lost acknowledgement'))
@@ -1558,7 +1603,8 @@ async function main() {
       assert.strictEqual(byData(u.rt, 'data-dsh-shiftnote-handoff'), undefined, 'conflicting preview closes instead of looking saved')
       u.rt.click(byData(u.rt, 'data-dsh-shiftnote-handoff-retry')); u.settle()
       await flushNote(u)
-      assert.strictEqual(byData(u.rt, 'data-dsh-shiftnote-handoff-slot'), undefined)
+      assert.strictEqual(byData(u.rt, 'data-dsh-shiftnote-handoff-slot').props['data-dsh-shiftnote-handoff-slot'], 'status', 'conflict notice clears and the authoritative winner status remains')
+      assert.strictEqual(byData(u.rt, 'data-dsh-shiftnote-handoff-slot').props['data-dsh-shiftnote-handoff-auto'], 'true')
       assert.deepStrictEqual(fakeHandoffSlot, { revision: 1, snapshot: winner })
       u.rt.unmount()
       u = mountNote({ sessionId: 'after-conflict-empty' })
@@ -1581,8 +1627,8 @@ async function main() {
       assert(savedForClear && fakeHandoffSlot.revision === 1)
       let failClear = true
       sandbox.fetch = function (path, options) {
-        const body = path === ROUTE ? requestBody(options) : null
-        if (path === ROUTE && body && body.action === 'clear' && failClear) {
+        const body = String(path).split('?')[0] === ROUTE ? requestBody(options) : null
+        if (String(path).split('?')[0] === ROUTE && body && body.action === 'clear' && failClear) {
           failClear = false
           return failedReply()
         }
@@ -1622,8 +1668,8 @@ async function main() {
       u.settle()
       let failRestore = true
       sandbox.fetch = function (path, options) {
-        const body = path === ROUTE ? requestBody(options) : null
-        if (path === ROUTE && body && body.action === 'publish' && body.expectedRevision === 2 && failRestore) {
+        const body = String(path).split('?')[0] === ROUTE ? requestBody(options) : null
+        if (String(path).split('?')[0] === ROUTE && body && body.action === 'publish' && body.expectedRevision === 2 && failRestore) {
           failRestore = false
           return failedReply()
         }
@@ -1662,8 +1708,8 @@ async function main() {
       let releaseClear = null
       let held = false
       sandbox.fetch = function (path, options) {
-        const body = path === ROUTE ? requestBody(options) : null
-        if (path === ROUTE && body && body.action === 'clear' && !held) {
+        const body = String(path).split('?')[0] === ROUTE ? requestBody(options) : null
+        if (String(path).split('?')[0] === ROUTE && body && body.action === 'clear' && !held) {
           held = true
           return new Promise((resolve) => { releaseClear = () => resolve(realFetch(path, options)) })
         }
@@ -1683,6 +1729,103 @@ async function main() {
       ok('in-flight clear: handoff appends to the latest rendered composer draft, never the stale click-time value')
     } finally {
       u.rt.unmount(); sandbox.fetch = originalFetch
+      resetFakeHandoff(); storage.clear()
+    }
+  }
+
+  section('continuation status: host explains this session without changing the stored handoff')
+  {
+    const ROUTE = '/dsh-shiftnote/handoff'
+    const CACHE = 'dsh-shiftnote.v1.host-handoff.v1'
+    const p = exportsObj.__test
+    const now = Date.now()
+    const base = {
+      state: 'active', autoResume: true, ttlMs: 24 * 60 * 60 * 1000, savedAt: now,
+      renewedAt: null, expiresAt: now + 24 * 60 * 60 * 1000, remainingMs: 24 * 60 * 60 * 1000,
+    }
+    const eligible = p.normalizeHostStatus({ ...base, delivery: { state: 'eligible', autoResume: true, reason: 'eligible', workspace: 'same' } })
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(eligible.delivery)), { state: 'eligible', autoResume: true, reason: 'eligible', workspace: 'same' })
+    assert.strictEqual(p.normalizeHostStatus(base).delivery, null, 'older hosts without delivery stay readable')
+    assert.strictEqual(p.normalizeHostStatus({ ...base, delivery: { state: 'eligible', autoResume: false, reason: 'eligible', workspace: 'same' } }), null, 'delivery must agree with the top-level decision')
+    assert.strictEqual(p.normalizeHostStatus({ ...base, autoResume: false, delivery: { state: 'eligible', autoResume: true, reason: 'eligible', workspace: 'same' } }), null)
+    assert.strictEqual(p.normalizeHostStatus({ ...base, delivery: { state: 'eligible', autoResume: true, reason: 'delivered', workspace: 'same' } }), null)
+    assert.strictEqual(p.normalizeHostStatus({ ...base, delivery: { state: 'invented', autoResume: true, reason: 'invented', workspace: 'same' } }), null)
+    assert.strictEqual(p.normalizeHostStatus({ ...base, delivery: { state: 'eligible', autoResume: true, reason: 'eligible', workspace: 'invented' } }), null, 'workspace relation must be one of the known states')
+    assert.strictEqual(p.normalizeHostStatus({ ...base, delivery: { state: 'eligible', autoResume: true, reason: 'eligible' } }), null, 'a delivery without workspace relation is not guessed')
+    assert.strictEqual(p.normalizeHostStatus({ ...base, delivery: [] }), null)
+
+    const originalFetch = sandbox.fetch
+    resetFakeHandoff(); storage.clear(); clipboardWrites.length = 0; hostSync.length = 0
+    let u = null
+    try {
+      storage.set('dsh-shiftnote.v1.continuation-source', JSON.stringify({ text: '交班内容：给本会话显示真实续接状态。', updatedAt: now, todos: [] }))
+      u = mountNote({ sessionId: 'continuation-source' })
+      await flushNote(u)
+      u.rt.click(byData(u.rt, 'data-dsh-shiftnote-handoff-open')); u.settle()
+      u.rt.click(byData(u.rt, 'data-dsh-shiftnote-handoff-copy')); u.settle()
+      await flushNote(u)
+      const saved = fakeHandoffSlot.snapshot
+      assert(saved && fakeHandoffSlot.revision === 1)
+      u.rt.unmount(); u = null
+
+      let delivery = { state: 'source-session', autoResume: false, reason: 'source-session', workspace: 'same' }
+      let topState = 'active'
+      sandbox.fetch = async function (path, options) {
+        const response = await originalFetch(path, options)
+        const isRead = String(path).split('?')[0] === ROUTE && (!options || !options.method || options.method === 'GET')
+        if (!isRead) return response
+        const data = await response.json()
+        return { ok: response.ok, status: response.status, json: () => Promise.resolve({ ...data, status: { ...data.status, state: topState, autoResume: delivery.autoResume, delivery } }) }
+      }
+
+      u = mountNote({ sessionId: 'continuation-source' })
+      await flushNote(u)
+      let bar = byData(u.rt, 'data-dsh-shiftnote-handoff-slot')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-state'], 'active', 'slot lifetime is still shown as active')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-auto'], 'false', 'source session is not promised an automatic injection')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-delivery'], 'source-session')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-workspace'], 'same')
+      assert(!bar.props.className.includes('is-ok'), 'active slot with no automatic delivery is not painted as a green success')
+      assert(vtext(bar).includes('交班单有效'), 'the slot lifetime and this session decision are described separately')
+      assert(!vtext(bar).includes('可自动续接'), 'an active slot alone never promises this session an injection')
+      assert(vtext(bar).includes('工作区：与本会话相同'))
+      assert(vtext(bar).includes('本会话：由本会话保存，不回注到来源会话'))
+      assert(byData(u.rt, 'data-dsh-shiftnote-handoff-renew'), 'the owner can still explicitly extend the slot')
+      assert.deepStrictEqual(fakeHandoffSlot.snapshot, saved, 'opening the status card does not rewrite or renew the snapshot')
+      u.rt.unmount(); u = null
+
+      delivery = { state: 'eligible', autoResume: true, reason: 'eligible', workspace: 'same' }
+      u = mountNote({ sessionId: 'continuation-target' })
+      await flushNote(u)
+      bar = byData(u.rt, 'data-dsh-shiftnote-handoff-slot')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-auto'], 'true')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-delivery'], 'eligible')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-workspace'], 'same')
+      assert(bar.props.className.includes('is-ok'))
+      assert(vtext(bar).includes('工作区：与本会话相同'))
+      assert(vtext(bar).includes('本会话：下一轮符合条件的用户消息会附带注入'))
+      assert(vtext(bar).includes('续期 24 小时'), 'explicit renewal remains available alongside the explanation')
+      assert.deepStrictEqual(fakeHandoffSlot.snapshot, saved)
+      assert.strictEqual(fakeHandoffSlot.revision, 1)
+      assert.strictEqual(storage.has(CACHE), true, 'the confirmed host snapshot is still cached as before')
+      u.rt.unmount(); u = null
+
+      topState = 'workspace-mismatch'
+      delivery = { state: 'workspace-mismatch', autoResume: false, reason: 'workspace-mismatch', workspace: 'different' }
+      u = mountNote({ sessionId: 'continuation-other-workspace' })
+      await flushNote(u)
+      bar = byData(u.rt, 'data-dsh-shiftnote-handoff-slot')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-auto'], 'false')
+      assert.strictEqual(bar.props['data-dsh-shiftnote-handoff-workspace'], 'different')
+      assert(vtext(bar).includes('工作区：与本会话不同'))
+      assert(vtext(bar).includes('本会话：来源工作区与本会话不同，不会自动注入'))
+      assert(!byData(u.rt, 'data-dsh-shiftnote-handoff-renew'), 'a session in another workspace is not offered a renewal that the host would refuse')
+      assert.deepStrictEqual(fakeHandoffSlot.snapshot, saved)
+      assert.strictEqual(fakeHandoffSlot.revision, 1)
+      ok('continuation status card: strict delivery normalization, neutral ineligible display, eligible display and unchanged slot')
+    } finally {
+      if (u) u.rt.unmount()
+      sandbox.fetch = originalFetch
       resetFakeHandoff(); storage.clear()
     }
   }

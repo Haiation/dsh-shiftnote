@@ -92,7 +92,7 @@ const saved = { savedAt: now - 1000, stamp }
 
 {
   assert.deepEqual(plain(api.evaluateHandoff(saved, { text: note, todos }, receipt, now)),
-    { stale: false, reasons: [], ageMs: 1000, savedAt: now - 1000 })
+    { stale: false, reasons: [], ageMs: 1000, savedAt: now - 1000, ttlMs: api.HANDOFF_TTL_MS, renewedAt: null, anchorAt: now - 1000 })
   assert.equal(api.evaluateHandoff(saved, { text: note, todos }, receipt, now + 23 * 3600000).stale, false)
   ok('fresh saved handoff stays usable inside the 24 hour window')
 }
@@ -102,6 +102,30 @@ const saved = { savedAt: now - 1000, stamp }
   assert.deepEqual(plain(api.evaluateHandoff(saved, { text: note, todos }, receipt, at).reasons), ['expired'])
   assert.equal(api.evaluateHandoff(saved, { text: note, todos }, receipt, at).stale, true)
   ok('boundary: expired at exactly 24 hours after save; one millisecond earlier is still fresh')
+}
+
+{
+  const seventyTwo = { ...saved, ttlMs: 72 * 3600000 }
+  assert.equal(api.evaluateHandoff(seventyTwo, { text: note, todos }, receipt, now + 25 * 3600000).stale, false, '72 hour handoff survives past the 24 hour default')
+  const at = now - 1000 + 72 * 3600000
+  assert.equal(api.evaluateHandoff(seventyTwo, { text: note, todos }, receipt, at - 1).stale, false)
+  assert.deepEqual(plain(api.evaluateHandoff(seventyTwo, { text: note, todos }, receipt, at).reasons), ['expired'])
+  ok('TTL is per snapshot: 72 hours uses its own exact expiry boundary')
+}
+
+{
+  const old = now - 10 * 3600000
+  const renewed = { ...saved, savedAt: old, stamp: stamp, ttlMs: 72 * 3600000, renewedAt: now - 60000 }
+  const health = api.evaluateHandoff(renewed, { text: note, todos }, receipt, now)
+  assert.equal(health.stale, false, 'renewal keeps the original write time but restarts the TTL from renewedAt')
+  assert.equal(health.savedAt, old)
+  assert.equal(health.renewedAt, now - 60000)
+  assert.equal(health.anchorAt, now - 60000)
+  assert.equal(health.ageMs, 60000)
+  assert.equal(health.ttlMs, 72 * 3600000)
+  const expired = { ...saved, ttlMs: 72 * 3600000, renewedAt: now - 73 * 3600000 }
+  assert.deepEqual(plain(api.evaluateHandoff(expired, { text: note, todos }, receipt, now).reasons), ['expired'])
+  ok('renewal advances the anchor without rewriting savedAt; an old renewedAt still expires')
 }
 
 {

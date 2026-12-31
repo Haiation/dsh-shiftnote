@@ -54,7 +54,10 @@ const MAX_HANDOFF_BODY_BYTES = 256 * 1024
 const MAX_HANDOFF_CHARS = 20000
 const HANDOFF_ID = /^[A-Za-z0-9_-]{16,80}$/
 const HANDOFF_FIELDS = ['id', 'text', 'fromSessionId', 'savedAt', 'generatedAt', 'stamp']
+const HANDOFF_TTL_OPTIONS = Object.freeze([24 * 60 * 60 * 1000, 72 * 60 * 60 * 1000, 7 * 24 * 60 * 60 * 1000])
 const HANDOFF_TTL_MS = 24 * 60 * 60 * 1000
+const HANDOFF_RENEW_MS = 24 * 60 * 60 * 1000
+const HANDOFF_MAX_LIFETIME_MS = 366 * 24 * 60 * 60 * 1000
 const HANDOFF_CLOCK_SKEW_MS = 5 * 60 * 1000
 const INJECTION_SOURCE_KIND = 'plugin:shiftnote'
 
@@ -116,13 +119,38 @@ function isRecord(value) {
 function normalizeHandoffSnapshot(value) {
   if (!isRecord(value)) return null
   const keys = Object.keys(value)
-  if (keys.length !== HANDOFF_FIELDS.length || HANDOFF_FIELDS.some(function (key) { return !Object.prototype.hasOwnProperty.call(value, key) })) return null
+  const has = function (key) { return Object.prototype.hasOwnProperty.call(value, key) }
+  const legacy = keys.length === HANDOFF_FIELDS.length && HANDOFF_FIELDS.every(has)
+  const current = (keys.length === HANDOFF_FIELDS.length + 2 || keys.length === HANDOFF_FIELDS.length + 3) &&
+    HANDOFF_FIELDS.every(has) && has('ttlMs') && has('renewedAt')
+  const extended = current && keys.length === HANDOFF_FIELDS.length + 3
+  if (!legacy && !current) return null
+  if (extended && !has('expiresAt')) return null
   if (typeof value.id !== 'string' || !HANDOFF_ID.test(value.id)) return null
   if (typeof value.text !== 'string' || value.text.length === 0 || value.text.length > MAX_HANDOFF_CHARS) return null
   if (typeof value.fromSessionId !== 'string' || value.fromSessionId.length > 200) return null
   if (!Number.isSafeInteger(value.savedAt) || value.savedAt <= 0) return null
   if (!Number.isSafeInteger(value.generatedAt) || value.generatedAt <= 0) return null
   if (typeof value.stamp !== 'string' || value.stamp.length === 0 || value.stamp.length > 128) return null
+  let ttlMs = HANDOFF_TTL_MS
+  let renewedAt = null
+  let expiresAt = value.savedAt + ttlMs
+  if (current) {
+    if (!HANDOFF_TTL_OPTIONS.includes(value.ttlMs)) return null
+    if (value.renewedAt !== null && (!Number.isSafeInteger(value.renewedAt) || value.renewedAt <= 0)) return null
+    ttlMs = value.ttlMs
+    renewedAt = value.renewedAt
+    const anchorAt = renewedAt === null ? value.savedAt : renewedAt
+    if (extended) {
+      if (!Number.isSafeInteger(value.expiresAt) || value.expiresAt <= anchorAt) return null
+      if (value.expiresAt - anchorAt > HANDOFF_MAX_LIFETIME_MS) return null
+      expiresAt = value.expiresAt
+    } else {
+      // Schema 2/3 snapshots stored before renewal support only the anchor
+      // window. Read them unchanged and materialize expiresAt on the next write.
+      expiresAt = anchorAt + ttlMs
+    }
+  }
   return {
     id: value.id,
     text: value.text,
@@ -130,11 +158,62 @@ function normalizeHandoffSnapshot(value) {
     savedAt: value.savedAt,
     generatedAt: value.generatedAt,
     stamp: value.stamp,
+    ttlMs: ttlMs,
+    renewedAt: renewedAt,
+    expiresAt: expiresAt,
   }
 }
 
+/** Retrying an old acknowledgement must not turn a renewal into a content conflict. */
 function sameHandoffSnapshot(left, right) {
-  return left !== null && right !== null && HANDOFF_FIELDS.every(function (key) { return left[key] === right[key] })
+  return left !== null && right !== null && HANDOFF_FIELDS.every(function (key) { return left[key] === right[key] }) && left.ttlMs === right.ttlMs
+}
+
+function handoffAnchorAt(snapshot) {
+  return Number.isSafeInteger(snapshot.renewedAt) && snapshot.renewedAt > 0 ? snapshot.renewedAt : snapshot.savedAt
+}
+
+/** The one lifetime rule shared by automatic delivery, the route, and its UI status. */
+function evaluateHandoffLifetime(snapshot, now) {
+  const anchorAt = handoffAnchorAt(snapshot)
+  const ttlMs = snapshot.ttlMs
+  const expiresAt = Number.isSafeInteger(snapshot.expiresAt) && snapshot.expiresAt > anchorAt
+    ? snapshot.expiresAt
+    : anchorAt + ttlMs
+  const remainingMs = expiresAt - now
+  let state = 'active'
+  if (anchorAt > now + HANDOFF_CLOCK_SKEW_MS) state = 'clock'
+  else if (now >= expiresAt) state = 'expired'
+  return { state: state, autoResume: state === 'active', reason: state, anchorAt: anchorAt, ttlMs: ttlMs, expiresAt: expiresAt, remainingMs: remainingMs }
+}
+
+function buildHandoffStatus(slot, now, targetWorkspace, delivery) {
+  if (!slot.snapshot) {
+    return {
+      state: 'empty', autoResume: false, reason: 'empty', ttlMs: 0, savedAt: 0, renewedAt: null,
+      expiresAt: 0, remainingMs: 0, ...(delivery ? { delivery: delivery } : {}),
+    }
+  }
+  const life = evaluateHandoffLifetime(slot.snapshot, now)
+  const base = {
+    ttlMs: life.ttlMs, savedAt: slot.snapshot.savedAt, renewedAt: slot.snapshot.renewedAt,
+    expiresAt: life.expiresAt, remainingMs: life.remainingMs,
+  }
+  let blocked = life.state
+  if (slot.legacyFormat) blocked = 'legacy'
+  else if (slot.sourceWorkspace === null) blocked = 'no-workspace'
+  if (blocked === 'active' && targetWorkspace !== undefined) {
+    if (targetWorkspace === null) blocked = 'workspace-unknown'
+    else if (targetWorkspace !== slot.sourceWorkspace) blocked = 'workspace-mismatch'
+  }
+  return {
+    ...base, state: blocked,
+    // With a target session the host reports the actual delivery decision.
+    // Without one it reports only whether the slot itself is deliverable.
+    autoResume: delivery ? delivery.autoResume : blocked === 'active',
+    reason: blocked,
+    ...(delivery ? { delivery: delivery } : {}),
+  }
 }
 
 /** A comparable workspace key, or null when the host has no real cwd. */
@@ -150,21 +229,12 @@ function workspaceKey(value) {
   return process.platform === 'win32' ? withoutTrailingSeparators.replace(/\//g, '\\').toLowerCase() : withoutTrailingSeparators
 }
 
-function sessionWorkspace(sessions, sessionId) {
-  try {
-    const session = typeof sessions?.get === 'function' ? sessions.get(sessionId) : undefined
-    return workspaceKey(session?.header?.cwd)
-  } catch (error) {
-    return null
-  }
-}
-
 function readHandoffSlot() {
   let raw
   try {
     raw = readFileSync(HANDOFF_FILE, 'utf8')
   } catch (error) {
-    if (error && error.code === 'ENOENT') return { schema: 1, revision: 0, snapshot: null }
+    if (error && error.code === 'ENOENT') return { schema: 3, format: 3, revision: 0, snapshot: null, sourceWorkspace: null, legacyFormat: false }
     const unavailable = new Error('handoff unavailable')
     unavailable.code = 'HANDOFF_UNAVAILABLE'
     throw unavailable
@@ -176,12 +246,12 @@ function readHandoffSlot() {
     // remains readable and editable but is deliberately ineligible for
     // automatic injection until a new handoff is explicitly published.
     if (parsed.schema === 1 && Object.keys(parsed).length === 3) {
-      if (parsed.snapshot === null) return { schema: 2, revision: parsed.revision, snapshot: null, sourceWorkspace: null }
+      if (parsed.snapshot === null) return { schema: 3, format: 3, revision: parsed.revision, snapshot: null, sourceWorkspace: null, legacyFormat: false }
       const legacy = normalizeHandoffSnapshot(parsed.snapshot)
       if (!legacy || parsed.revision === 0) throw new Error('bad snapshot')
-      return { schema: 2, revision: parsed.revision, snapshot: legacy, sourceWorkspace: null }
+      return { schema: 3, format: 1, revision: parsed.revision, snapshot: legacy, sourceWorkspace: null, legacyFormat: true }
     }
-    if (parsed.schema !== 2 || Object.keys(parsed).length !== 4 || !Object.prototype.hasOwnProperty.call(parsed, 'sourceWorkspace')) throw new Error('bad slot')
+    if ((parsed.schema !== 2 && parsed.schema !== 3) || Object.keys(parsed).length !== 4 || !Object.prototype.hasOwnProperty.call(parsed, 'sourceWorkspace')) throw new Error('bad slot')
     let sourceWorkspace = null
     if (parsed.sourceWorkspace !== null) {
       if (typeof parsed.sourceWorkspace !== 'string') throw new Error('bad workspace')
@@ -192,11 +262,11 @@ function readHandoffSlot() {
     }
     if (parsed.snapshot === null) {
       if (parsed.sourceWorkspace !== null) throw new Error('bad tombstone')
-      return { schema: 2, revision: parsed.revision, snapshot: null, sourceWorkspace: null }
+      return { schema: 3, format: parsed.schema, revision: parsed.revision, snapshot: null, sourceWorkspace: null, legacyFormat: false }
     }
     const snapshot = normalizeHandoffSnapshot(parsed.snapshot)
     if (!snapshot || parsed.revision === 0) throw new Error('bad snapshot')
-    return { schema: 2, revision: parsed.revision, snapshot: snapshot, sourceWorkspace: sourceWorkspace }
+    return { schema: 3, format: parsed.schema, revision: parsed.revision, snapshot: snapshot, sourceWorkspace: sourceWorkspace, legacyFormat: false }
   } catch (error) {
     const unavailable = new Error('handoff unavailable')
     unavailable.code = 'HANDOFF_UNAVAILABLE'
@@ -305,11 +375,33 @@ async function handleStateRoute(request, response) {
   sendJson(response, 200, { ok: true, updatedAt: updatedAt })
 }
 
-async function handleHandoffRoute(request, response, resolveWorkspace) {
+async function handleHandoffRoute(request, response, resolveSession) {
+  const now = Date.now()
+  let targetWorkspace
+  let targetSession
+  let targetSessionId = ''
+  try {
+    targetSessionId = (new URL(request.url || '/', 'http://localhost').searchParams.get('sessionId') || '').trim()
+  } catch (error) {
+    targetWorkspace = undefined
+  }
+  if (targetSessionId !== '') {
+    try {
+      targetSession = typeof resolveSession === 'function' ? resolveSession(targetSessionId) : undefined
+      targetWorkspace = workspaceKey(targetSession?.header?.cwd)
+    } catch (error) {
+      targetSession = undefined
+      targetWorkspace = null
+    }
+  }
+  const statusOf = function (slot) {
+    const delivery = targetSessionId !== '' ? evaluateHandoffDelivery(slot, targetSession, now) : undefined
+    return buildHandoffStatus(slot, now, targetWorkspace, delivery)
+  }
   if (request.method === 'GET') {
     try {
       const slot = readHandoffSlot()
-      sendJson(response, 200, { ok: true, revision: slot.revision, snapshot: slot.snapshot })
+      sendJson(response, 200, { ok: true, revision: slot.revision, snapshot: slot.snapshot, status: statusOf(slot) })
     } catch (error) {
       sendJson(response, 503, { ok: false, error: 'handoff unavailable' })
     }
@@ -339,7 +431,7 @@ async function handleHandoffRoute(request, response, resolveWorkspace) {
       sendJson(response, 400, { ok: false, error: 'invalid handoff request' })
       return
     }
-  } else if (body.action === 'clear') {
+  } else if (body.action === 'clear' || body.action === 'renew') {
     if (typeof body.snapshotId !== 'string' || !HANDOFF_ID.test(body.snapshotId)) {
       sendJson(response, 400, { ok: false, error: 'invalid handoff request' })
       return
@@ -357,16 +449,16 @@ async function handleHandoffRoute(request, response, resolveWorkspace) {
     return
   }
   const conflict = function () {
-    sendJson(response, 409, { ok: false, error: 'revision conflict', revision: current.revision, snapshot: current.snapshot })
+    sendJson(response, 409, { ok: false, error: 'revision conflict', revision: current.revision, snapshot: current.snapshot, status: statusOf(current) })
   }
 
   if (body.action === 'publish') {
     // Retrying the exact snapshot whose acknowledgement was lost is safe.
     // The same id with different contents, or any old write after a newer
     // snapshot/clear, is a conflict and must never be replayed on top.
-    if (current.snapshot && current.snapshot.id === snapshot.id) {
+    if (current.format === 3 && current.snapshot && current.snapshot.id === snapshot.id && current.sourceWorkspace !== null) {
       if (sameHandoffSnapshot(current.snapshot, snapshot)) {
-        sendJson(response, 200, { ok: true, revision: current.revision, snapshot: current.snapshot })
+        sendJson(response, 200, { ok: true, revision: current.revision, snapshot: current.snapshot, status: statusOf(current) })
       } else {
         conflict()
       }
@@ -378,18 +470,50 @@ async function handleHandoffRoute(request, response, resolveWorkspace) {
     }
     let sourceWorkspace = null
     try {
-      sourceWorkspace = typeof resolveWorkspace === 'function' ? resolveWorkspace(snapshot.fromSessionId) : null
+      const sourceSession = typeof resolveSession === 'function' ? resolveSession(snapshot.fromSessionId) : undefined
+      sourceWorkspace = workspaceKey(sourceSession?.header?.cwd)
     } catch (error) {
       sourceWorkspace = null
     }
-    const next = { schema: 2, revision: current.revision + 1, snapshot: snapshot, sourceWorkspace: sourceWorkspace }
+    // The host clock, not a browser timestamp, anchors the first delivery
+    // window. savedAt stays the original content-writing time.
+    const storedSnapshot = { ...snapshot, renewedAt: now, expiresAt: now + snapshot.ttlMs }
+    const next = { schema: 3, revision: current.revision + 1, snapshot: storedSnapshot, sourceWorkspace: sourceWorkspace }
     try {
       writeHandoffSlot(next)
     } catch (error) {
       sendJson(response, 500, { ok: false, error: 'could not save handoff' })
       return
     }
-    sendJson(response, 200, { ok: true, revision: next.revision, snapshot: next.snapshot })
+    sendJson(response, 200, { ok: true, revision: next.revision, snapshot: next.snapshot, status: statusOf(next) })
+    return
+  }
+
+  if (body.action === 'renew') {
+    if (current.snapshot === null || current.snapshot.id !== body.snapshotId || body.expectedRevision !== current.revision) {
+      conflict()
+      return
+    }
+    const eligibility = buildHandoffStatus(current, now)
+    const nextExpiresAt = eligibility.expiresAt + HANDOFF_RENEW_MS
+    if (eligibility.state !== 'active' || !Number.isSafeInteger(nextExpiresAt) || nextExpiresAt - now > HANDOFF_MAX_LIFETIME_MS) {
+      sendJson(response, 409, {
+        ok: false, error: 'handoff not renewable', revision: current.revision,
+        snapshot: current.snapshot, status: statusOf(current),
+      })
+      return
+    }
+    // Renewal adds exactly 24 hours to the previous expiry, never shortens a
+    // longer window, and never rewrites savedAt, text or provenance.
+    const renewed = { ...current.snapshot, renewedAt: now, expiresAt: nextExpiresAt }
+    const next = { schema: 3, revision: current.revision + 1, snapshot: renewed, sourceWorkspace: current.sourceWorkspace }
+    try {
+      writeHandoffSlot(next)
+    } catch (error) {
+      sendJson(response, 500, { ok: false, error: 'could not renew handoff' })
+      return
+    }
+    sendJson(response, 200, { ok: true, revision: next.revision, snapshot: next.snapshot, status: statusOf(next) })
     return
   }
 
@@ -398,21 +522,21 @@ async function handleHandoffRoute(request, response, resolveWorkspace) {
   // snapshot. A newer revision containing the same restored id is not proof
   // that this old request may clear it.
   if (current.snapshot === null) {
-    sendJson(response, 200, { ok: true, revision: current.revision, snapshot: null })
+    sendJson(response, 200, { ok: true, revision: current.revision, snapshot: null, status: statusOf(current) })
     return
   }
   if (body.expectedRevision !== current.revision || current.snapshot.id !== body.snapshotId) {
     conflict()
     return
   }
-  const next = { schema: 2, revision: current.revision + 1, snapshot: null, sourceWorkspace: null }
+  const next = { schema: 3, revision: current.revision + 1, snapshot: null, sourceWorkspace: null }
   try {
     writeHandoffSlot(next)
   } catch (error) {
     sendJson(response, 500, { ok: false, error: 'could not clear handoff' })
     return
   }
-  sendJson(response, 200, { ok: true, revision: next.revision, snapshot: null })
+  sendJson(response, 200, { ok: true, revision: next.revision, snapshot: null, status: statusOf(next) })
 }
 
 function readSessionEvents(session) {
@@ -464,6 +588,43 @@ function readInjectionState(session, currentUserIds) {
   return { everInjected, visibleInjection, visibleCheckpoint, priorHumanMessage }
 }
 
+/**
+ * One read-only decision shared by the status card and automatic delivery.
+ * Status calls it with no current user ids, so it describes what would happen
+ * at the next ordinary turn; delivery passes the ids of the turn being built
+ * so the triggering user message is not mistaken for an earlier turn.
+ */
+function evaluateHandoffDelivery(slot, session, now, currentUserIds) {
+  const targetWorkspace = session ? workspaceKey(session.header?.cwd) : null
+  const workspace = targetWorkspace === null || slot.legacyFormat || slot.sourceWorkspace === null
+    ? 'unknown'
+    : targetWorkspace === slot.sourceWorkspace ? 'same' : 'different'
+  const blocked = function (state) { return { state: state, autoResume: false, reason: state, workspace: workspace } }
+  if (!slot.snapshot) return blocked('empty')
+  const header = session?.header
+  if (!session) return blocked('session-unavailable')
+  if (!isRecord(header) || header.origin !== undefined || header.isSeeded === true) return blocked('ineligible-session')
+  const sessionId = typeof session.id === 'string' ? session.id : ''
+  if (sessionId === '') return blocked('ineligible-session')
+  if (targetWorkspace === null) return blocked('workspace-unknown')
+  if (slot.legacyFormat) return blocked('legacy')
+  if (slot.sourceWorkspace === null) return blocked('no-workspace')
+  if (slot.sourceWorkspace !== targetWorkspace) return blocked('workspace-mismatch')
+  const life = evaluateHandoffLifetime(slot.snapshot, now)
+  if (!life.autoResume) return blocked(life.state)
+  const state = readInjectionState(session, currentUserIds || new Set())
+  if (!state) return blocked('state-unavailable')
+  if (state.visibleInjection) return blocked('delivered')
+  if (state.everInjected) {
+    return state.visibleCheckpoint
+      ? { state: 'will-recover', autoResume: true, reason: 'will-recover', workspace: workspace }
+      : blocked('hidden')
+  }
+  if (slot.snapshot.fromSessionId === sessionId) return blocked('source-session')
+  if (state.priorHumanMessage) return blocked('not-fresh')
+  return { state: 'eligible', autoResume: true, reason: 'eligible', workspace: workspace }
+}
+
 /** Wrap the original snapshot verbatim. Only our provenance wrapper is added. */
 function createHandoffInjection(snapshot) {
   const text = [
@@ -494,13 +655,6 @@ function createHandoffInjection(snapshot) {
  */
 function buildAutomaticHandoff(payload, decision) {
   const session = payload?.agent?.session
-  const header = session?.header
-  if (!isRecord(header) || header.origin !== undefined || header.isSeeded === true) return null
-  const sessionId = typeof session.id === 'string' ? session.id : ''
-  if (sessionId === '') return null
-  const targetWorkspace = workspaceKey(header.cwd)
-  if (targetWorkspace === null) return null
-
   let slot
   try {
     slot = readHandoffSlot()
@@ -508,22 +662,17 @@ function buildAutomaticHandoff(payload, decision) {
     return null
   }
   const snapshot = slot.snapshot
-  if (!snapshot || slot.sourceWorkspace === null || slot.sourceWorkspace !== targetWorkspace) return null
-  const now = Date.now()
-  if (snapshot.savedAt > now + HANDOFF_CLOCK_SKEW_MS || now - snapshot.savedAt >= HANDOFF_TTL_MS) return null
 
   const currentMessages = Array.isArray(decision?.messages) ? decision.messages : []
   const currentUserIds = new Set(currentMessages.filter(function (message) {
     return message?.role === 'user' && message?.source?.kind === 'user' && typeof message.id === 'string'
   }).map(function (message) { return message.id }))
-  const state = readInjectionState(session, currentUserIds)
-  if (!state || state.visibleInjection) return null
-  if (state.everInjected) {
-    // A failed or non-compacting hide is not permission to keep appending.
-    // The checkpoint must still be visible on the host's own surface.
-    return state.visibleCheckpoint ? createHandoffInjection(snapshot) : null
-  }
-  if (state.priorHumanMessage || snapshot.fromSessionId === sessionId) return null
+  const delivery = evaluateHandoffDelivery(slot, session, Date.now(), currentUserIds)
+  if (!delivery.autoResume || !snapshot) return null
+  // A failed or non-compacting hide is not permission to keep appending.
+  // The checkpoint must still be visible on the host's own surface.
+  if (delivery.state === 'will-recover') return createHandoffInjection(snapshot)
+  if (delivery.state !== 'eligible') return null
   const hasCurrentUserMessage = currentMessages.some(function (message) {
     return message?.role === 'user' && message?.source?.kind === 'user'
   })
@@ -642,14 +791,14 @@ export function apply(ctx) {
         kind: 'exact',
         path: HANDOFF_ROUTE_PATH,
         handler: function (request, response) {
-          return handleHandoffRoute(request, response, function (sourceSessionId) {
+          return handleHandoffRoute(request, response, function (sessionId) {
             let sessions
             try {
               sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
             } catch (error) {
               sessions = undefined
             }
-            return sessionWorkspace(sessions, sourceSessionId)
+            return typeof sessions?.get === 'function' ? sessions.get(sessionId) : undefined
           })
         },
       })

@@ -17,7 +17,7 @@ let pkg
 try { pkg = JSON.parse(read('package.json')) } catch (error) { errors.push(`package.json: ${error.message}`) }
 if (pkg) {
   need(pkg.name === 'dsh-shiftnote', 'package name must be dsh-shiftnote')
-  need(/^\d+\.\d+\.\d+$/.test(pkg.version), 'version must be plain semver')
+  need(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(pkg.version), 'version must be valid semver')
   need(pkg.private !== true, 'public candidate must not be marked private')
   need(pkg.license === 'MIT', 'license must stay MIT')
   need(typeof pkg.engines?.node === 'string' && pkg.engines.node.includes('22.19.0'), 'Node engine floor must be declared')
@@ -82,7 +82,7 @@ const client = read('lib/client.js')
 need(client.includes("STORAGE_PREFIX = 'dsh-shiftnote.v1.'") && client.includes("HANDOFF_KEY = STORAGE_PREFIX + 'last-handoff'"), 'handoff persistence namespaces missing')
 need(!client.includes('dsh-shiftnote-error-watch') && !/new WebSocket|new EventSource/.test(client), 'auto-paste watcher or background socket must stay removed')
 need((client.match(/\bfetch\(/g) || []).length === 2 && client.includes('fetch(path, {') &&
-  client.includes("'/dsh-shiftnote/state'") && client.includes('fetch(HANDOFF_ROUTE_PATH, options)') &&
+  client.includes("'/dsh-shiftnote/state'") && client.includes('fetch(url, options)') &&
   client.includes("HANDOFF_ROUTE_PATH = '/dsh-shiftnote/handoff'"), 'client network calls must stay limited to same-origin state sync and the handoff slot')
 need(!/https?:\/\//i.test(client.slice(client.indexOf('var CSS ='), client.indexOf('var CSS =') + 60000)), 'client CSS must not load remote resources')
 pass('bundle, host tool/storage guards and client handoff namespaces')
